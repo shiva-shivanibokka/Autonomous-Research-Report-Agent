@@ -61,20 +61,33 @@ field of a published model (`CriticAgentOutput`, `QualityReport`) that is
 assigned straight from the parsed model output, unless that field is listed in
 `.claude/hooks/known-passthroughs.json` with a reason.
 
-It follows the value through local variables, to a fixed point. Without that,
-`coverage = result.coverage_score` followed by `coverage_score=coverage` would
-defeat it — which is not hypothetical, because that is how `critic_agent.py` is
-written, and the first version of the hook missed it.
+It catches the answer however it is dressed: through a chain of locals, a tuple
+unpack, `float(...)`, a ternary, arithmetic with a constant, a subscript off
+`model_dump()`, or a `**` expansion. The first version matched only the root of
+an attribute chain and missed all of them, including the plain
+`coverage = result.coverage_score` that `critic_agent.py` actually uses.
+
+It stays silent on a value the code *computes* from the one approved judgement —
+`overall_quality(coverage, diversity)` — because the arithmetic there is the
+code's own. A version that reported those taught the reader to allowlist a
+computed field, which is the habit this hook exists to break.
+
+**The gap it still has:** construction inside a helper, with the response passed
+as an argument. The scan is per-function and does not follow calls. Keep the
+construction beside the call that produced the answer; that convention is what
+makes the hook work.
 
 Read what it does literally. It catches **a model value reaching a published
 field**. It does not know whether a counted value is counted *correctly* — a
 `contradiction_rate()` that returns `0.42` unconditionally passes the hook and
-fails `tests/unit/test_regressions.py` instead. Both were planted and checked.
-The hook makes you look; the tests decide. It is also silent about `api/` and
-the frontend: by then the value is already published.
+fails `tests/unit/test_regressions.py` instead. Fifteen shapes were planted,
+eleven that must be caught and four that must stay silent; all behave. The hook
+makes you look; the tests decide. It is also silent about `api/` and the
+frontend: by then the value is already published.
 
-It exits 2 so the message reaches the agent rather than the void. Measured at
-95 ms median over five runs, nearly all of it interpreter startup.
+It exits 2 so the message reaches the agent rather than the void. Around 100 ms,
+nearly all of it interpreter startup — it varies by machine, so measure it on
+yours rather than trusting this number.
 
 ## Single sources of truth
 
@@ -131,7 +144,8 @@ suite needs a network, a database or a key, which is why CI runs both.
    that can enqueue directly bypasses the rate and budget checks. Acceptable
    for a single operator, not for a shared deployment. Recorded in `RESULTS.md`
    as accepted-not-fixed.
-3. **`coverage_score` is only weakly validated.** It is the model's judgement.
+3. **`coverage_score` is only weakly validated.** It is the model's judgement —
+   in the prompt's words, what fraction of the sub-questions are well-answered.
    `eval_sop` compares it against a structural floor — did each sub-question get
    at least one claim — which is a different quantity, and against independent
    correctness labels (AUROC 0.64 and 0.80, n=12, both intervals spanning

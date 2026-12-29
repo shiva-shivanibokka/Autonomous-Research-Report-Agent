@@ -56,7 +56,7 @@ that a single search could not.
 |---|---|
 | Duration | 4m 34s (replayed in ~30s) |
 | Rounds | **2 of 2** — the Critic judged round one insufficient and sent it back |
-| Sources retrieved | 81, across 25 domains |
+| Sources retrieved | 81 retrieved; the 30 cited span 25 domains |
 | Claims extracted | 60 |
 | Citations in report | 30 listed — but **13 of the 17 URLs cited inline in the text are missing from that list.** The list is truncated with `citations[:30]` (`writer_agent.py:254` for the rendered list, `:460` for the stored one) while the inline citations are not drawn from it. Unfixed; a reader can catch it by clicking |
 | Tokens / cost | 78,591 · **$0.49** (Sonnet 4.5) |

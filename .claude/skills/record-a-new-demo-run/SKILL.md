@@ -33,14 +33,18 @@ real run; editing it makes it evidence of nothing.
 
 ## What it costs, and why nothing stops you
 
-```bash
-python scripts/record_demo_run.py --dry-run          # no model, no spend
-```
+**There is no free probe. `--dry-run` is not one.** It runs the same live
+pipeline — real Tavily searches, real Sonnet calls, real cost — and skips only
+the write at the end. It is in fact the *one* path that spends without
+`--i-want-to-spend-real-money`, because the guard reads
+`if not args.dry_run and not args.i_want_to_spend_real_money`. The flag's name
+says otherwise and that is a trap; the script now prints a warning on the way
+in, and its `--help` says so.
 
-It still wants a `.env` to exist before it will do anything at all — without one
-it exits on `No .env found` before reaching the dry run.
+If you only want to check the setup, read `.env` and the key names. Do not run
+the script.
 
-The live path needs an explicit flag:
+A real recording needs an explicit flag:
 
 ```bash
 python scripts/record_demo_run.py --i-want-to-spend-real-money \
@@ -56,8 +60,10 @@ tokens** on Sonnet 4.5; a longer question costs more, and nothing will stop it.
 
 It needs both keys in `.env`: `ANTHROPIC_API_KEY` to think and
 `TAVILY_API_KEY` to search. Tavily's free tier bills by credit —
-`TAVILY_SEARCH_DEPTH=basic` is 1 credit per search and `advanced` is 2, and a
-report issues 10 to 15 searches.
+`TAVILY_SEARCH_DEPTH=basic` is 1 credit per search and `advanced` is 2, and
+`agents/tools/search_tool.py` puts a two-round run at 10 to 15 searches, roughly
+13 credits on basic and 26 on advanced. That range is a comment, not a
+measurement: nothing in the repository counts it.
 
 ## What the recorder refuses to write
 

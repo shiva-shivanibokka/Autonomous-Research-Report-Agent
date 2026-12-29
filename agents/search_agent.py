@@ -1,8 +1,11 @@
 """
 Search Agent — runs in parallel, one instance per sub-question.
 
-Uses Tavily advanced search and returns ranked SearchResult objects
-with relevance scores.
+Returns ranked SearchResult objects with relevance scores. Search depth is
+Tavily's "basic" (1 credit) unless TAVILY_SEARCH_DEPTH=advanced is set, which
+costs 2 — see DEFAULT_SEARCH_DEPTH in agents/tools/search_tool.py. This
+docstring said "advanced search" for a while, which was wrong in the direction
+that overstates what a default run does.
 """
 
 from __future__ import annotations

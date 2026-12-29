@@ -144,6 +144,11 @@ async def record(query: str, mode: str, rounds: int, budget: int, dry_run: bool)
     print(f"Query   : {query}")
     print(f"Mode    : {mode}   rounds<={rounds}   budget={budget:,} tokens")
     print(f"Model   : {model}")
+    if dry_run:
+        print(
+            "--dry-run skips only the WRITE. The run below is live: real searches, "
+            "real model, real cost.\n"
+        )
     print("Running the real pipeline. Several minutes; live web + live model.\n")
 
     started = time.perf_counter()
@@ -259,7 +264,13 @@ def main() -> int:
     parser.add_argument("--mode", default="general")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--budget", type=int, default=120_000)
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run the real pipeline (real searches, real model, real cost) and skip "
+        "only the write. NOT a free check: it is the one path that spends without "
+        "--i-want-to-spend-real-money.",
+    )
     # This script runs the real pipeline on a live model with no spend ledger,
     # no USD cap and no run lock (unlike eval_sop/, which meters every call).
     # It reads ANTHROPIC_API_KEY from the environment or .env, so without this
@@ -275,8 +286,8 @@ def main() -> int:
         sys.exit(
             "REFUSING: a live recording costs real money and is not metered — no spend "
             "ledger, no cap, no lock (contrast eval_sop/, which meters every call). "
-            "Pass --i-want-to-spend-real-money to confirm, or --dry-run to check the "
-            "setup without calling a model."
+            "Pass --i-want-to-spend-real-money to confirm. --dry-run is NOT a way "
+            "to avoid that: it runs the same live pipeline and skips only the write."
         )
 
     load_env()

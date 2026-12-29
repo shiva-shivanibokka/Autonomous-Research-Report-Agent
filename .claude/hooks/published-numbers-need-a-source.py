@@ -8,10 +8,24 @@ CriticAgentOutput(...) or QualityReport(...) -- whose value is an attribute of
 the parsed LLM response (`result.<field>`, or a `.get(...)` off it). That is a
 language model's answer arriving in a field a reader will read as a measurement.
 
-What it catches: `contradiction_rate=result.contradiction_rate`, and the same
-shape under any alias the response is bound to in that function.
+What it catches: the model's answer carried into a published field, however it
+is dressed -- directly, through a chain of locals, a tuple unpack, a type
+conversion, a ternary, arithmetic with a constant, a subscript off
+model_dump(), or a ** expansion of a mapping built from it. Every one of those
+was planted and is killed. Both parse paths are watched (PARSERS below).
 
-What it does NOT catch, and this is the likelier real regression:
+What it does NOT catch:
+
+    -  def build(r): return CriticAgentOutput(rate=r.contradiction_rate)
+       ...
+       return build(result)
+
+Construction inside a helper, with the response passed as an argument. The scan
+is per-function and does not follow calls, so the alias never reaches the
+constructor's own function. Keeping the construction beside the call that
+produced the answer is the convention here, and this is the reason for it.
+
+Nor, and this is the likelier real regression:
 
     -  computed_contradiction = contradiction_rate(all_claims)
     +  computed_contradiction = 0.42
@@ -22,9 +36,15 @@ tests/unit/test_regressions.py instead. The hook makes you look; the tests
 decide. It also says nothing about api/ or the frontend: by then the value has
 already been published.
 
+Deliberately silent, too, on a value the code COMPUTES from the one approved
+judgement: `overall_quality(coverage, diversity)` mentions a model value but the
+arithmetic is the code's own. An earlier version reported those, which would
+have taught the reader to allowlist a computed field -- the exact habit this
+hook exists to break. _carries() draws that line.
+
 Allowed passthroughs live in known-passthroughs.json, each with a reason.
-coverage_score is there on purpose -- "are the sub-questions well answered" is a
-judgement, and the UI labels it as the model's.
+coverage_score is there on purpose: what fraction of the sub-questions are
+well-answered is a judgement, and the UI labels it as the model's.
 
 Exit 2 so the message reaches the agent rather than the void.
 """
@@ -37,6 +57,11 @@ import sys
 from pathlib import Path
 
 WATCHED = ("agents/critic_agent.py", "agents/writer_agent.py")
+# How a parsed model answer enters a function. critic_agent.py uses
+# call_llm_structured; writer_agent.py uses call_llm + extract_json. Watching
+# only the first meant the writer leg -- which is where QualityReport is
+# actually built -- could never fire, so QualityReport below was decorative.
+PARSERS = frozenset({"call_llm_structured", "extract_json"})
 PUBLISHED_MODELS = frozenset({"CriticAgentOutput", "QualityReport"})
 BASELINE = Path(__file__).with_name("known-passthroughs.json")
 
@@ -60,10 +85,7 @@ def _response_aliases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         if value is None:
             continue
         inner = value.value if isinstance(value, ast.Await) else value
-        if not (
-            isinstance(inner, ast.Call)
-            and _callee(inner).endswith("call_llm_structured")
-        ):
+        if not (isinstance(inner, ast.Call) and _callee(inner) in PARSERS):
             continue
         for target in targets:
             if isinstance(target, ast.Tuple) and target.elts:
@@ -90,13 +112,25 @@ def _response_aliases(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
                 value, targets = node.value, [node.target]
             else:
                 continue
-            if _root_name(value) not in aliases:
-                continue
+            if not _carries(value, aliases):
+                continue  # computed from a model value is not carrying one
             for target in targets:
-                if isinstance(target, ast.Name) and target.id not in aliases:
-                    aliases.add(target.id)
-                    changed = True
+                for name in _bound_names(target):
+                    if name not in aliases:
+                        aliases.add(name)
+                        changed = True
     return aliases
+
+
+def _bound_names(target: ast.expr) -> list[str]:
+    """Every plain name this target binds, tuple unpacking included."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for elt in target.elts for n in _bound_names(elt)]
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    return []
 
 
 def _callee(call: ast.Call) -> str:
@@ -108,13 +142,36 @@ def _callee(call: ast.Call) -> str:
     return ""
 
 
-def _root_name(node: ast.expr) -> str | None:
-    """The leftmost Name of an attribute chain: result.x.y -> 'result'."""
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    if isinstance(node, ast.Call):
-        return _root_name(node.func)
-    return node.id if isinstance(node, ast.Name) else None
+# Calls that hand back the same value in another type. Wrapping a model's
+# answer in one of these does not make it a measurement.
+PURE = frozenset({"float", "int", "str", "bool", "round", "abs", "Decimal"})
+
+
+def _carries(node: ast.expr, aliases: set[str]) -> bool:
+    """
+    Does this expression CARRY a model answer, rather than compute with one?
+
+    Two mistakes sit on either side of this line, and the hook made both before
+    it was probed.
+
+    Matching only the root of an attribute chain missed every wrapper around a
+    model value -- float(...), a ternary, arithmetic, a subscript off
+    model_dump(), a ** expansion. Each publishes the model's answer intact.
+
+    Matching an alias ANYWHERE in the expression then went too far the other
+    way: `overall_quality(coverage, computed_diversity)` mentions `coverage`,
+    which came from the model, but the arithmetic is the code's own and the
+    result is a measurement. Reporting it would teach the reader to allowlist a
+    computed field, which is the habit this hook exists to break.
+
+    So: an expression carries a model answer when every plain name in it is
+    either an alias or a type conversion. The moment another variable or
+    function joins in, the code is computing, and the tests judge that instead.
+    """
+    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    if not names & aliases:
+        return False
+    return not (names - aliases - PURE)
 
 
 def passthroughs(source: str) -> list[tuple[int, str, str]]:
@@ -131,10 +188,12 @@ def passthroughs(source: str) -> list[tuple[int, str, str]]:
             if not (isinstance(node, ast.Call) and _callee(node) in PUBLISHED_MODELS):
                 continue
             for kw in node.keywords:
-                if kw.arg is None:
+                if not _carries(kw.value, aliases):
                     continue
-                if _root_name(kw.value) in aliases:
-                    found.append((kw.lineno, kw.arg, ast.unparse(kw.value)))
+                # kw.arg is None for `**mapping`: every field it carries is
+                # published, so name it rather than skip it.
+                field = kw.arg if kw.arg is not None else "** (every field)"
+                found.append((kw.lineno, field, ast.unparse(kw.value)))
     return found
 
 

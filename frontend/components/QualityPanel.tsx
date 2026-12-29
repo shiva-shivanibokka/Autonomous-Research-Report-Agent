@@ -86,7 +86,7 @@ export default function QualityPanel({ quality }: { quality: Quality }) {
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <span className="flex items-center">
           <span className="eyebrow">Quality assessment</span>
-          <InfoTip text="The Critic's scores for this report, carried in the output as data rather than prose. They are what a reader needs to judge how much weight the report deserves — and low numbers are reported rather than hidden, which is the entire point of scoring a report at all." />
+          <InfoTip text="Four quality scores for this report, carried in the output as data rather than prose. Three are counted in code from the claims themselves; only coverage is the Critic model's judgement, and it says so on its own tooltip. They are what a reader needs to judge how much weight the report deserves — and low numbers are reported rather than hidden, which is the entire point of scoring a report at all." />
         </span>
         <span
           className={`rounded-full border px-3 py-1 font-mono text-[11px] uppercase tracking-wider ${
