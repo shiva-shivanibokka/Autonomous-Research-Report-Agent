@@ -1,0 +1,12 @@
+{
+  "_comment": "Published fields that may come straight from the Critic model's answer, and why. Anything not listed here is reported by published-numbers-need-a-source.py. NOTE: this hook only checks WHERE a value comes from, never whether a counted value is counted correctly - a counting function returning a constant passes it and fails the tests instead.",
+
+  "agents/critic_agent.py::coverage_score": "The one genuine judgement of the four. 'What fraction of the sub-questions are well-answered' turns on whether an answer addresses a question, which is not arithmetic over anything the pipeline holds. Computing it would invent a measurement. QualityPanel.tsx labels it as the Critic model's judgement rather than a count.",
+
+  "agents/critic_agent.py::model_reported_overall_quality_score": "Recorded on purpose: this IS the model's answer, kept so eval_sop/score.py can grade self-report against measurement. Never displayed as a quality figure.",
+  "agents/critic_agent.py::model_reported_source_diversity_score": "As above.",
+  "agents/critic_agent.py::model_reported_contradiction_rate": "As above.",
+  "agents/critic_agent.py::model_reported_needs_more_research": "As above.",
+
+  "agents/critic_agent.py::critic_notes": "Prose, not a number. The model's commentary on its own review, read as commentary."
+}

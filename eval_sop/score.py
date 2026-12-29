@@ -168,6 +168,28 @@ def _reviewed_claims_by_round(r) -> dict[int, dict]:
     return out
 
 
+def self_reported(cr: dict, field: str):
+    """
+    The Critic MODEL's own figure for `field`, across both schema eras.
+
+    agents/critic_agent.py now computes source_diversity_score,
+    contradiction_rate and overall_quality_score and keeps the model's answers
+    beside them as model_reported_*. This module exists to grade self-report
+    against measurement, so it must read the model's answer, not the computed
+    one -- otherwise on any post-change run it compares a measurement with
+    itself and reports perfect agreement for nothing.
+
+    Runs recorded before that change have no model_reported_* key, and there
+    `cr[field]` IS the model's answer, so it is the right fallback.
+
+    One case stays meaningless either way: when the Critic's model call failed,
+    the pipeline writes computed values with model_reported_* left null, and
+    there is no self-report to grade. Filter those on critic_notes_failed.
+    """
+    value = cr.get(f"model_reported_{field}")
+    return cr[field] if value is None else value
+
+
 def analyze():
     runs = [r for r in load_runs()]
     judg = [json.loads(line) for line in open(JUDGED, encoding="utf-8")] if JUDGED.exists() else []
@@ -263,17 +285,17 @@ def analyze():
                     "round": idx,
                     "n_reviewed": len(rv["reviewed"]),
                     "n_flagged": len(cr.get("flagged_claims", [])),
-                    "critic_diversity": cr["source_diversity_score"],
+                    "critic_diversity": self_reported(cr, "source_diversity_score"),
                     "computed_diversity_unique_ratio": dd["unique_ratio"],
                     "computed_diversity_entropy": dd["entropy_norm"],
                     "n_domains": dd["n_domains"],
-                    "critic_contradiction_rate": cr["contradiction_rate"],
+                    "critic_contradiction_rate": self_reported(cr, "contradiction_rate"),
                     "computed_contradiction_rate": contradiction_rate(rv["reviewed"]),
                     "critic_coverage": cr["coverage_score"],
                     "computed_structural_coverage": structural_coverage(
                         rv["sub_questions"], [c for c in rv["reviewed"]]),
-                    "critic_quality": cr["overall_quality_score"],
-                    "critic_needs_more": cr["needs_more_research"],
+                    "critic_quality": self_reported(cr, "overall_quality_score"),
+                    "critic_needs_more": self_reported(cr, "needs_more_research"),
                     "critic_notes_failed": str(cr.get("critic_notes", "")).startswith("Critic failed"),
                 })
             row["critic_calls"] = crit_rows

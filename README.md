@@ -40,6 +40,7 @@ A multi-agent pipeline that researches the open web and writes **cited, quality-
 - **What it is:** you ask a research question; seven specialized LLM agents decompose it, search and scrape the live web, triangulate sources, run a self-improving critic loop, fact-check flagged claims, and synthesize a structured report where every claim traces to a source and carries a confidence level.
 - **Hardest problems solved:** orchestrating a stateful multi-agent graph with a conditional re-research loop under a hard token budget; a **provider-agnostic BYOK LLM layer** (Anthropic, OpenAI, Google, Groq) behind one interface; and making a pipeline that cannot be cheaply hosted still demonstrable and honest about it.
 - **Stack:** Python · LangGraph · FastAPI · Pydantic · Celery/Redis (optional) · Postgres (optional) · Playwright · Prometheus/Grafana/OpenTelemetry · **Next.js 14 + TypeScript + Tailwind**.
+- **If you only read one other file:** [`docs/working-with-ai-tools.md`](docs/working-with-ai-tools.md) — why three of this pipeline's four quality scores were the model's opinion, how to tell arithmetic from judgement, and the wrong turn the fix took first.
 - **Worth reading:** [Notable fixes](#notable-fixes) — nine defects found by *running* the thing, every one invisible to a green test suite.
 
 ---
@@ -216,7 +217,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             99 tests (82 unit + 17 integration); no network, no database, no API keys
+tests/             102 tests (85 unit + 17 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -286,13 +287,13 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest tests               # both (99 tests)
+pytest tests               # both (102 tests)
 pytest eval_sop/tests      # the evaluation harness — a SEPARATE 102 tests
 ```
 
-So the project has **201 tests in two independent suites**: 99 in `tests/` and
+So the project has **204 tests in two independent suites**: 102 in `tests/` and
 102 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 201 — there is no `testpaths` setting to stop it.
+collects **both** suites, all 204 — there is no `testpaths` setting to stop it.
 An earlier version of this line said `pytest` gave 87, which is what
 `pytest tests` gives. Collected with `pytest --collect-only -q` on each path
 rather than typed — an earlier version of these lines said `tests/` held 83 and
