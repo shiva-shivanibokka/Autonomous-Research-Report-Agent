@@ -89,6 +89,15 @@ It exits 2 so the message reaches the agent rather than the void. Around 100 ms,
 nearly all of it interpreter startup — it varies by machine, so measure it on
 yours rather than trusting this number.
 
+`.claude/settings.json` registers it in exec form: `"command": "python"` with
+the script path in `"args"`. That form spawns the executable directly, with no
+shell, so **`python` has to resolve on PATH or the hook fails silently** — there
+is no error anywhere, it simply never runs. It resolves here because this
+machine has Anaconda's Python on PATH (`python3` does not resolve on Windows and
+would be dead). If you move this repo to a machine where `python` is not on
+PATH, use `py` or a full interpreter path. Checked: `python` and `py` both spawn
+in exec form; `python3` does not.
+
 ## Single sources of truth
 
 - **Test counts** come from `pytest --collect-only`, never from memory.
