@@ -163,6 +163,26 @@ class CriticAgentOutput(BaseModel):
     tokens_used: int = 0
     duration_seconds: float = 0.0
 
+    # What the model said about its own work, before the code recounted it.
+    #
+    # The three scores above are computed (agents/critic_agent.py), so without
+    # these the model's self-assessment would leave no trace, and two things
+    # would be lost with it. eval_sop/score.py grades self-report against
+    # measurement -- that comparison needs both halves, or it compares a number
+    # with itself and reports a perfect score for nothing. And the model's
+    # holistic overall_quality_score may yet carry signal the arithmetic does
+    # not: on 12 recorded runs it separated correct from incorrect reports at
+    # AUROC 0.82-0.86 against coverage's 0.64-0.80. Twelve runs with 95%
+    # intervals spanning chance ([0.55, 1.0] and [0.58, 1.0]) establish
+    # nothing, which is the reason to keep recording it rather than to trust
+    # it.
+    #
+    # Optional, so runs recorded before this existed still load.
+    model_reported_overall_quality_score: float | None = None
+    model_reported_source_diversity_score: float | None = None
+    model_reported_contradiction_rate: float | None = None
+    model_reported_needs_more_research: bool | None = None
+
 
 # ---------------------------------------------------------------------------
 # Fact-checker layer

@@ -369,3 +369,352 @@ def test_truncated_json_is_not_mistaken_for_malformed_json():
 
     # The inner array is complete and would satisfy a naive scan.
     assert extract_json(truncated) == ["a", "b"]
+
+
+# ---------------------------------------------------------------------------
+# Three of four quality scores were the model's opinion, and one shipped wrong
+# ---------------------------------------------------------------------------
+def _claim(text: str, urls: list[str], contradicting: int = 0) -> Claim:
+    return Claim(
+        text=text,
+        source_urls=urls,
+        confidence=ConfidenceLevel.MEDIUM,
+        supporting_sources=1,
+        contradicting_sources=contradicting,
+    )
+
+
+def test_contradiction_rate_is_counted_from_the_claims():
+    """
+    The number the demo ships is 0.12, against a run whose own records show no
+    contested claim and an empty contradiction map. It was the Critic LLM's
+    estimate of a quantity that is a division.
+    """
+    from agents.critic_agent import contradiction_rate
+
+    assert contradiction_rate([]) == 0.0
+    none_contested = [_claim(f"c{i}", [f"https://a.example/{i}"]) for i in range(5)]
+    assert contradiction_rate(none_contested) == 0.0
+
+    mixed = [
+        *none_contested,
+        _claim("contested", ["https://b.example/1"], contradicting=2),
+    ]
+    assert contradiction_rate(mixed) == pytest.approx(1 / 6)
+
+
+def test_source_diversity_is_concentration_not_a_unique_url_ratio():
+    """
+    The first version of this scored distinct domains over distinct URLs. That
+    is wrong in the one direction a quality score must never err: it gives a
+    single blog post 1.00, and every extra page from an already-cited site can
+    only lower it, so one source outranked twenty across two sites.
+
+    This repo had already measured which definition tracks reality -- see
+    eval_sop/results/summary.json, n=12 real Critic calls: unique_ratio sits
+    0.351 away from the Critic's own mean, entropy_norm 0.149.
+    """
+    from agents.critic_agent import source_diversity
+
+    # Ten pages, one publisher: no triangulation at all.
+    one_site = [_claim(f"c{i}", [f"https://a.example/{i}"]) for i in range(10)]
+    assert source_diversity(one_site) == pytest.approx(0.0)
+
+    # Ten publishers: as spread as ten citations can be.
+    ten_sites = [_claim(f"c{i}", [f"https://s{i}.example/x"]) for i in range(10)]
+    assert source_diversity(ten_sites) == pytest.approx(1.0)
+
+    # And the ordering the old definition inverted: twenty pages across two
+    # sites must beat one page from one site, not lose to it 0.1 against 1.0.
+    two_sites = [
+        _claim(f"c{i}", [f"https://{'a' if i % 2 else 'b'}.example/{i}"])
+        for i in range(20)
+    ]
+    lone_post = [_claim("only", ["https://a.example/1"])]
+    assert source_diversity(two_sites) > source_diversity(lone_post)
+    assert source_diversity(lone_post) == pytest.approx(0.0), (
+        "one source is not triangulation, whatever the ratio says"
+    )
+
+
+def test_one_page_cited_twice_is_not_two_sources():
+    """Two claims leaning on the same page is the weakest evidence there is."""
+    from agents.critic_agent import source_diversity
+
+    assert source_diversity(
+        [_claim("a", ["https://a.example/1"]), _claim("b", ["https://a.example/1"])]
+    ) == pytest.approx(0.0)
+
+
+def test_www_and_a_port_are_not_separate_publishers():
+    """
+    Counting metr.org, www.metr.org and metr.org:8080 as three hosts inflates
+    diversity. The port went unstripped in the first version of this.
+    """
+    from agents.critic_agent import _domain_of, source_diversity
+
+    assert _domain_of("https://www.metr.org/x") == "metr.org"
+    assert _domain_of("https://metr.org:8080/x") == "metr.org"
+
+    same_host = [
+        _claim("a", ["https://metr.org/study"]),
+        _claim("b", ["https://www.metr.org/other"]),
+        _claim("c", ["https://metr.org:8080/third"]),
+    ]
+    assert source_diversity(same_host) == pytest.approx(0.0)
+
+
+def test_a_claim_with_no_usable_url_is_dropped_not_counted_as_a_publisher():
+    """
+    Claims arrive from a model, so source_urls can be empty or junk. A hostless
+    entry must not become a nameless publisher -- that would read as a second
+    site and raise the score.
+    """
+    from agents.critic_agent import source_diversity
+
+    assert source_diversity([_claim("a", [])]) == 0.0
+    assert source_diversity([_claim("a", ["", "   "])]) == 0.0
+    assert source_diversity([_claim("a", ["not a url at all"])]) == 0.0
+
+    # Two pages from one site, plus one junk entry. If the junk counted as its
+    # own domain this would be a three-citation two-domain spread (~0.58);
+    # dropped, it is two citations from one publisher (0.0).
+    with_junk = [
+        _claim("a", ["https://a.example/1"]),
+        _claim("b", ["https://a.example/2"]),
+        _claim("c", ["not a url"]),
+    ]
+    assert source_diversity(with_junk) == pytest.approx(0.0), (
+        "junk must be dropped from the count, not counted as a nameless domain"
+    )
+
+
+def test_the_product_and_the_eval_harness_agree_on_diversity():
+    """
+    eval_sop/score.py grades the product's diversity against
+    eval_sop/quality_metrics.entropy_norm. If the two drift apart, the harness
+    silently starts grading a different quantity than the product reports.
+    """
+    from agents.critic_agent import source_diversity
+    from eval_sop.quality_metrics import domain_diversity
+
+    cases = [
+        [_claim("a", ["https://a.example/1", "https://b.example/2"])],
+        [_claim(f"c{i}", [f"https://s{i % 3}.example/{i}"]) for i in range(9)],
+        [_claim(f"c{i}", [f"https://one.example/{i}"]) for i in range(4)],
+        [
+            _claim("a", ["https://a.example/1"]),
+            _claim("b", ["https://www.a.example/2", "https://b.example/3"]),
+        ],
+    ]
+    for claims in cases:
+        harness = domain_diversity(
+            [{"source_urls": list(c.source_urls)} for c in claims]
+        )
+        assert source_diversity(claims) == pytest.approx(harness["entropy_norm"]), (
+            f"product and harness disagree on {[c.source_urls for c in claims]}"
+        )
+
+
+def test_overall_quality_is_the_average_the_prompt_promises():
+    """The prompt calls it a weighted average and names no weights."""
+    from agents.critic_agent import overall_quality
+
+    assert overall_quality(0.8, 0.4) == pytest.approx(0.6)
+    assert overall_quality(1.0, 1.0) == pytest.approx(1.0)
+    assert overall_quality(0.0, 0.0) == pytest.approx(0.0)
+
+
+def test_the_thresholds_nothing_read_now_decide_the_round():
+    """
+    COVERAGE_THRESHOLD and QUALITY_THRESHOLD sat at the top of critic_agent.py
+    from the first commit, carrying the exact values the prompt states, and
+    were read by nothing. The rule existed twice: as code that never ran, and
+    as English a model was asked to apply to itself.
+    """
+    from agents.critic_agent import (
+        COVERAGE_THRESHOLD,
+        QUALITY_THRESHOLD,
+        needs_more_research,
+    )
+
+    # Pinned to the literal numbers, not to the constants. Parameterising the
+    # assertions by the constants themselves -- which is how this test was
+    # first written -- leaves it green if someone sets them to 0.95/0.90, the
+    # single drift it exists to catch.
+    assert COVERAGE_THRESHOLD == 0.70
+    assert QUALITY_THRESHOLD == 0.65
+
+    assert needs_more_research(0.69, 1.0) is True
+    assert needs_more_research(1.0, 0.64) is True
+    assert needs_more_research(0.70, 0.65) is False
+    assert needs_more_research(1.0, 1.0) is False
+
+
+def test_the_prompt_still_states_the_rule_the_code_applies():
+    """
+    Now that both copies of the rule exist -- the constants and the prompt
+    text -- they can drift apart, and a prompt that states a bar the code does
+    not apply is how this whole defect started.
+    """
+    import inspect
+
+    from agents.critic_agent import (
+        COVERAGE_THRESHOLD,
+        QUALITY_THRESHOLD,
+        run_critic_agent,
+    )
+
+    source = inspect.getsource(run_critic_agent)
+    prompt_rule = "needs_more_research: true if coverage_score < "
+    assert prompt_rule in source, "the prompt no longer states the rule at all"
+    assert f"{prompt_rule}{COVERAGE_THRESHOLD:.2f}" in source
+    assert f"overall_quality_score < {QUALITY_THRESHOLD:.2f}" in source
+
+
+def _run_critic_with(
+    monkeypatch, model_scores: dict, claims: list[Claim], max_rounds: int = 2
+):
+    """Drive the real Critic node with a stubbed model and fixed claims."""
+    import asyncio
+    import json as _json
+
+    from agents import llm_client
+    from agents.schemas import AnalystAgentOutput
+
+    async def fake_call_llm(*, system, user, agent_name="unknown", **_):
+        return _json.dumps(model_scores), 10, 10, 0.0
+
+    monkeypatch.setattr(llm_client, "call_llm", fake_call_llm)
+
+    from agents.critic_agent import run_critic_agent
+
+    state = ResearchState(
+        query="Does this question look long enough?", max_rounds=max_rounds
+    )
+    state.analyst_outputs = [
+        AnalystAgentOutput(
+            sub_question="sq",
+            key_claims=claims,
+            contradictions_found=0,
+            avg_confidence=0.5,
+        )
+    ]
+    return asyncio.run(run_critic_agent(state))
+
+
+def test_the_model_cannot_report_a_score_the_code_can_count(monkeypatch):
+    """
+    The centrepiece. The model is given every chance to be believed: it reports
+    a flattering diversity, a non-zero contradiction rate and a high overall,
+    against claims that are all from one domain with nothing contested. What
+    reaches the report must be the counted values, not the reported ones.
+    """
+    claims = [_claim(f"c{i}", [f"https://one.example/{i}"]) for i in range(4)]
+    state = _run_critic_with(
+        monkeypatch,
+        {
+            "flagged_claims": [],
+            "overall_quality_score": 0.95,
+            "coverage_score": 0.80,
+            "source_diversity_score": 0.90,
+            "contradiction_rate": 0.12,
+            "needs_more_research": False,
+            "critic_notes": "looks great to me",
+        },
+        claims,
+    )
+
+    out = state.critic_output
+    assert out is not None
+    # Counted: nothing contested, four pages on one host.
+    assert out.contradiction_rate == 0.0, "the 0.12 the demo ships is not a count"
+    assert out.source_diversity_score == pytest.approx(0.0), (
+        "four pages from one publisher is not diverse research"
+    )
+    # Coverage is the one judgment call, so it is still the model's.
+    assert out.coverage_score == pytest.approx(0.80)
+    # Overall follows from the two above, not from the model's 0.95.
+    assert out.overall_quality_score == pytest.approx((0.80 + 0.0) / 2)
+    # And the model's own answers are kept, or eval_sop/score.py would be left
+    # comparing a measurement with itself.
+    assert out.model_reported_contradiction_rate == pytest.approx(0.12)
+    assert out.model_reported_source_diversity_score == pytest.approx(0.90)
+    assert out.model_reported_overall_quality_score == pytest.approx(0.95)
+    assert out.model_reported_needs_more_research is False
+
+
+def test_a_dead_critic_still_counts_what_needs_no_critic(monkeypatch):
+    """
+    When the Critic LLM fails the pipeline proceeds, and it used to proceed
+    reporting four invented numbers (0.6/0.6/0.6/0.0). Diversity and the
+    contradiction rate need no model at all, so a failure is no excuse for
+    inventing them.
+    """
+    import asyncio
+
+    from agents import llm_client
+    from agents.critic_agent import run_critic_agent
+    from agents.schemas import AnalystAgentOutput
+
+    async def boom(*, system, user, agent_name="unknown", **_):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(llm_client, "call_llm", boom)
+
+    claims = [
+        _claim("a", ["https://one.example/1"]),
+        _claim("b", ["https://two.example/1"], contradicting=1),
+    ]
+    state = ResearchState(query="Does this question look long enough?")
+    state.analyst_outputs = [
+        AnalystAgentOutput(
+            sub_question="sq",
+            key_claims=claims,
+            contradictions_found=1,
+            avg_confidence=0.5,
+        )
+    ]
+    asyncio.run(run_critic_agent(state))
+
+    out = state.critic_output
+    assert out is not None
+    assert out.source_diversity_score == pytest.approx(1.0), "two pages, two hosts"
+    assert out.contradiction_rate == pytest.approx(0.5), "one of two contested"
+    assert state.converged is False
+    # The placeholder must announce itself rather than pass as a measurement.
+    assert "placeholder" in out.critic_notes
+
+
+def test_convergence_follows_the_counted_rule_not_the_models_word(monkeypatch):
+    """
+    `converged` is a headline row in the report. If the model is allowed to
+    declare convergence while the counted rule says the bar is unmet, the
+    report states a quality claim nothing measured -- the same defect as the
+    scores themselves, one field further on.
+
+    Here the model says it is satisfied, coverage is high, but four pages from
+    one host put the counted overall under the bar, and there is no round left
+    to fix it. That is the definition of not converging.
+    """
+    claims = [_claim(f"c{i}", [f"https://one.example/{i}"]) for i in range(4)]
+    state = _run_critic_with(
+        monkeypatch,
+        {
+            "flagged_claims": [],
+            "overall_quality_score": 0.95,
+            "coverage_score": 0.80,
+            "source_diversity_score": 0.90,
+            "contradiction_rate": 0.0,
+            "needs_more_research": False,
+            "critic_notes": "satisfied",
+        },
+        claims,
+        max_rounds=1,
+    )
+
+    assert state.critic_output is not None
+    assert state.critic_output.overall_quality_score < 0.65
+    assert state.converged is False, (
+        "the counted bar was unmet and no round remained, so this is not convergence"
+    )

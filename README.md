@@ -59,22 +59,38 @@ that a single search could not.
 | Claims extracted | 60 |
 | Citations in report | 30 listed — but **13 of the 17 URLs cited inline in the text are missing from that list.** The list is truncated with `citations[:30]` (`writer_agent.py:254` for the rendered list, `:460` for the stored one) while the inline citations are not drawn from it. Unfixed; a reader can catch it by clicking |
 | Tokens / cost | 78,591 · **$0.49** (Sonnet 4.5) |
-| Overall quality | 58% · coverage 75% · source diversity 52% — **all four of these are the Critic LLM's self-report, not computed.** See the note below |
+| Overall quality | 58% · coverage 75% · source diversity 52% — **these four are the Critic LLM's self-report.** This recording predates the fix described below; three of the four are now computed in code. See the note |
 | Confidence spread | 6 high · 13 medium · **41 low** |
 | Converged | **No** — the Critic's bar was still unmet when the rounds ran out |
 
-> **The quality scores are self-reported, and one of them is wrong.** All four
-> — coverage, source diversity, contradiction rate, overall — are produced by
-> the Critic LLM (`critic_agent.py:116` prompt) and passed through unchanged
-> (`writer_agent.py:156`). None is computed from the run's own data, and
-> nothing validates them. In this recorded run the reported
-> `contradiction_rate` of **0.12** is contradicted by the run's own records:
-> **0 of 60 claims were contested and 0 contradictions were mapped, so the
-> computed value is 0.00.** `source_diversity_score` of 0.52 matches neither
-> obvious definition either (listed citations give 25/30 = 0.83, inline-cited
-> give 12/17 = 0.71). Treat the percentages as the model's opinion of its own
-> work, not as measurements. Full detail and the two RAGTruth-validated
-> citation judges — which *are* measured — are in
+> **The quality scores used to be the model's opinion. Three of the four are
+> now counted, and this recording predates that.** The Critic prompt asks the
+> model for coverage, source diversity, contradiction rate and an overall
+> score, and it used to pass all four through unchanged. But the prompt
+> *defines* three of them arithmetically — a fraction of claims, a spread of
+> domains, an average of two other numbers — so a model was being asked to
+> estimate quantities the code already had the data to compute. It got one
+> visibly wrong: this run reports a `contradiction_rate` of **0.12** while
+> shipping an empty contradiction map and no claim marked contested.
+>
+> `agents/critic_agent.py` now counts contradiction rate, source diversity and
+> the overall score, and applies the re-research threshold itself.
+> **`coverage_score` is still the model's**, because "are the sub-questions
+> well answered" is a judgement, and pretending otherwise would be the same
+> mistake pointing the other way. The model's own four answers are still
+> recorded alongside the counted ones (`model_reported_*`), so
+> [`eval_sop`](eval_sop/) can keep grading self-report against measurement.
+>
+> **The numbers in the table above are the old, self-reported ones**, because
+> the recording is a real run and re-recording it costs a paid API key. The
+> code today would report this run differently. How differently cannot be
+> stated exactly: diversity is computed over the claims' own source URLs, and
+> the artifact stores citations rather than per-claim sources. Over the 30
+> listed citations (25 domains) the new definition gives **0.92** against the
+> reported 0.52 — an indication, not the figure the pipeline would emit.
+>
+> Full detail, the two RAGTruth-validated citation judges, and the measured
+> comparison of self-report against counted values are in
 > [`RESULTS.md`](RESULTS.md).
 
 **Those last three rows are the point.** The run surfaced the METR randomized
@@ -103,7 +119,7 @@ or citations — an unhealthy run must not silently become the demo.
 | Sources | whatever's in weights / one search | **decomposed sub-questions**, parallel web search + scrape |
 | Trust | "trust me" | every claim carries **supporting/contradicting source counts** and a confidence level |
 | Disagreement | smoothed over | **contradiction map** — surfaces where sources conflict and how it was resolved |
-| Quality | unknown | **coverage, source-diversity, contradiction-rate, overall** scores per report — *self-reported by the Critic LLM, not computed; see the note above* |
+| Quality | unknown | **coverage, source-diversity, contradiction-rate, overall** scores per report — three counted in code, coverage judged by the Critic; *see the note above* |
 | Rigor | single pass | **self-improving critic loop** re-researches weak claims until it converges or hits budget |
 | Cost | opaque | **per-agent token + USD accounting** on every run |
 | Model | fixed | **bring your own key** — Anthropic, OpenAI, Google, or Groq, chosen in the UI |
@@ -200,7 +216,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             87 tests (70 unit + 17 integration); no network, no database, no API keys
+tests/             99 tests (82 unit + 17 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -270,19 +286,27 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest                     # both (87 tests)
+pytest tests               # both (99 tests)
 pytest eval_sop/tests      # the evaluation harness — a SEPARATE 102 tests
 ```
 
-So the project has **189 tests in two independent suites**: 87 in `tests/` and
-102 in `eval_sop/tests`. Collected with `pytest --collect-only -q` on each path
+So the project has **201 tests in two independent suites**: 99 in `tests/` and
+102 in `eval_sop/tests`. Note that bare `pytest` from the repository root
+collects **both** suites, all 201 — there is no `testpaths` setting to stop it.
+An earlier version of this line said `pytest` gave 87, which is what
+`pytest tests` gives. Collected with `pytest --collect-only -q` on each path
 rather than typed — an earlier version of these lines said `tests/` held 83 and
 described the harness as "104 tests from the line above", which both understated
 `tests/` and implied the harness was a subset of it. It is not; the two share no
 files.
 
-Neither suite needs a network, a database or an API key, so CI runs the whole
-thing on every push, alongside a pinned `ruff` and a full frontend build.
+Neither suite needs a network, a database or an API key, so CI runs both on
+every push — `tests/unit` and `tests/integration` in the `Tests` job,
+`eval_sop/tests` in `Evaluation harness` — alongside a pinned `ruff` and a full
+frontend build. The harness job was added late: for most of this repo's life
+the sentence above said CI ran "the whole thing" while `eval_sop` appeared
+nowhere in `.github/workflows/ci.yml`, so those 102 tests ran only on the
+author's machine.
 `tests/unit/test_regressions.py` pins the specific defects listed below — each
 one lived on a path that only executes with a live model, a real database or a
 second research round, which is exactly why the original suite stayed green while
@@ -343,6 +367,7 @@ only executes with a real model, a real database, or a second research round.
 | The Writer's output cap was 4096 tokens — too small for a full report. | Since the response is one JSON object, truncation lost **the entire report**, and presented as "malformed JSON" rather than "out of room". The repair retry inherited the same cap, so it could never have worked. |
 | Citations were emitted one per line, and Markdown folds consecutive lines into one paragraph. | All 30 sources rendered as a single unreadable run-on block. |
 | Every Tavily search was hardcoded to `advanced` (2 credits) rather than `basic` (1). | Doubled the credit cost of every run against a free tier, for a depth nothing required. |
+| Three of the four quality scores were the Critic model's estimate of quantities its own prompt defines arithmetically, and `COVERAGE_THRESHOLD`/`QUALITY_THRESHOLD` sat unread since the first commit while the prompt asked the model to apply that same rule to itself. | The product's headline numbers were opinion presented as measurement — one demonstrably wrong. Now counted in code, with the model's own answers kept alongside for comparison. The first fix used the weaker of the two domain-diversity definitions this repo had already measured; `eval_sop/results/summary.json` caught it. |
 
 ---
 

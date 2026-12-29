@@ -101,9 +101,9 @@ checks; no judge is involved.
 
 | Check | Reported (LLM self-report) | Computed from the same run | Verdict |
 |---|---|---|---|
-| contradiction_rate | 0.12 | 0 of 60 claims contested, 0 contradictions mapped → **0.00** | Inconsistent. The Critic generates this number (`critic_agent.py:116` prompt) and it is passed through unchanged (`writer_agent.py:158` at c0ae667; `:156` on this branch). |
-| source_diversity_score | 0.52 | Listed citations: 25 domains / 30 URLs = 0.83. Inline-cited: 12 domains / 17 URLs = 0.71 | Neither obvious definition reproduces it. n = 1, so this is not a calibration estimate. |
-| coverage_score, overall_quality_score | 0.75, 0.58 | Not recomputable from what the run stored | Also LLM self-report. All **four** quality scores come from the Critic LLM; none is computed. |
+| contradiction_rate | 0.12 | The run ships an empty contradiction map and no claim marked contested. It stores no per-claim `contradicting_sources`, so the rate **cannot be recomputed from the artifact** — an earlier version of this row asserted “→ 0.00”, which was an inference stated as a measurement. What is measured: `calls_reporting_contradictions_when_none_flagged_in_data` = **3 of 12** (§ below). | Inconsistent. **Now fixed** — counted in `critic_agent.contradiction_rate`. |
+| source_diversity_score | 0.52 | Listed citations: 25 domains / 30 URLs = 0.83 (`unique_ratio`); normalised entropy over the same = 0.92. Inline-cited: 12/17 = 0.71 | Neither reproduces it. n = 1, so not a calibration estimate. **Now fixed** — computed as `entropy_norm`; see the note on which definition, below. |
+| coverage_score, overall_quality_score | 0.75, 0.58 | Not recomputable from what the run stored. Note 0.58 is not even the average of 0.75 and 0.52 (= 0.635) that the prompt promises — the model did not apply its own stated formula | Was all four. **Now three of four are computed**; `coverage_score` remains the Critic's judgement by design, and `overall_quality_score` is the stated average of it and diversity. |
 | Fact-checking | Round 1 flagged 5 claims; the final round flagged 0 | Fact-checker **skipped**; verified = 0 | Confirmed. In a 2-round run, round-1 flags go to re-research, never to the fact-checker (`test_two_round_run_never_fact_checks_round_one_flags`). |
 | Citations | `total_sources_consulted = 81` | The report lists 30 (`citations[:30]` — `writer_agent.py:254` renders the list, `:460` stores it; this table cited `:463`, which is now the title default, until corrected 2026-10-08). **13 of the 17 URLs cited in the text are missing from that list.** | New finding. Not fixed; see §10. Stated in the README as of 2026-10-08. |
 | Token budget | 80,000 | Used 78,591 | Under budget in this run. The code does not enforce a hard budget: `call_llm` only clamps each call's *output* to `max(256, remaining)` (`llm_client.py:301` at c0ae667, `:302` on this branch). |
@@ -283,9 +283,11 @@ implemented in `score.py analyze`:
 ## 3. What the numbers do and don't support
 
 **Supported:**
-- All four of the pipeline's quality scores are LLM self-report. In the one
+- All four of the pipeline's quality scores **were** LLM self-report. In the one
   recorded run, one of them (contradiction_rate) contradicts the run's own
-  data.
+  data. Three are now counted in code (`agents/critic_agent.py`), with the
+  model's own answers preserved as `model_reported_*` so this comparison stays
+  possible on future runs; `coverage_score` is still the model's.
 - The fact-checker did not run in the showcase. By construction, it never sees
   round-1 flags when `max_rounds=2`.
 - Round-1 claims were dropped before the fix. This is reproduced by a test.
@@ -570,7 +572,7 @@ An optional `claims_for_optional_human_review.csv` is written by
 #  numpy, scipy, scikit-learn, python-dotenv. Before round 5 they were
 #  undeclared, so a venv built from this line alone could not even collect
 #  eval_sop/tests.)
-pytest tests -q            # 87 passed  (product suite, incl. tests/unit/test_graph_e2e.py)
+pytest tests -q            # 99 passed  (product suite, incl. tests/unit/test_graph_e2e.py)
 pytest eval_sop/tests -q   # 78 passed (80 with anthropic 1.x / httpx2 installed)
 python -m eval_sop.smoke_test
 # NLI (torch + transformers, models in the HF cache):
@@ -1019,10 +1021,24 @@ left them optional.
   minimum the prompt must state that a refusal is not a correct answer, and the
   judge must be checked against the reference answers on a held-out slice before
   any number it produces is reported.
-- Compute `contradiction_rate` and `source_diversity_score` in code
+- ~~Compute `contradiction_rate` and `source_diversity_score` in code
   (implementations are in `eval_sop/quality_metrics.py`), and label the
   Critic's four scores as self-reported in `QualityReport`. This changes a
-  public schema and the UI.
+  public schema and the UI.~~ **Done**, and `overall_quality_score` and the
+  re-research threshold with them.
+
+  Worth recording how it went, because the repo had already done the hard part
+  and the first attempt ignored it. This item names
+  `eval_sop/quality_metrics.py`, which holds **two** candidate diversity
+  definitions, `unique_ratio` and `entropy_norm`, written separately precisely
+  because they disagree. The first implementation reinvented `unique_ratio`
+  without reading it — the definition this repo's own recorded data shows to be
+  the wrong one (mean 0.866 against the Critic's 0.515, mae 0.351; entropy
+  0.548, mae 0.149) and which scores a single blog post a perfect 1.00. An
+  adversarial review caught it against `eval_sop/results/summary.json`. The
+  shipped version is `entropy_norm`, pinned to the harness's implementation by
+  `test_the_product_and_the_eval_harness_agree_on_diversity` so the two cannot
+  drift.
 - Writer: stop truncating the citation list to 30 while the text cites URLs
   beyond it (`writer_agent.py:257,463`).
 - Fact-check flags from every round, or document that only final-round flags

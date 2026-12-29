@@ -104,23 +104,23 @@ export default function QualityPanel({ quality }: { quality: Quality }) {
         <Meter
           label="Overall"
           value={quality.overall_quality_score}
-          tip="The Critic's summary judgement, weighing coverage against source diversity. Treat it as the headline: a report scoring below about 60% is worth reading with the contradiction map open beside it."
+          tip="The mean of coverage and source diversity, computed in code rather than judged by the model. Treat it as the headline: a report scoring below about 60% is worth reading with the contradiction map open beside it."
         />
         <Meter
           label="Coverage"
           value={quality.coverage_score}
-          tip="How much of the decomposed question actually got answered. The Orchestrator splits the query into sub-questions; this is the fraction the evidence genuinely addressed, not the fraction attempted."
+          tip="How much of the decomposed question actually got answered. The Orchestrator splits the query into sub-questions; this is the fraction the evidence genuinely addressed, not the fraction attempted. The one score here that is the Critic model's judgement rather than a count — because “well answered” is not arithmetic."
         />
         <Meter
           label="Source diversity"
           value={quality.source_diversity_score}
-          tip="How spread across domains the evidence is. Many citations from one site is weak triangulation however confident the prose sounds — the Sources panel below shows the actual domain breakdown."
+          tip="How spread across domains the evidence is, as normalised entropy over the cited hosts: 0% is one publisher, 100% is a different publisher for every citation. Many citations from one site is weak triangulation however confident the prose sounds — the Sources panel below shows the actual domain breakdown."
         />
         <Meter
           label="Contradiction rate"
           value={quality.contradiction_rate}
           invert
-          tip="The share of claims where sources disagree. Inverted: low is good. A non-zero rate is not a defect — it means the pipeline found real disagreement in the literature and said so rather than smoothing it over."
+          tip="The share of claims the Analyst found contradicting evidence for, counted from the claims themselves. Inverted: low is good. A non-zero rate is not a defect — it means the pipeline found real disagreement in the literature and said so rather than smoothing it over."
         />
       </div>
 

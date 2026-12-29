@@ -44,6 +44,29 @@ jobs:
       - name: API tests (in-process job store, no database, no keys)
         run: pytest tests/integration/ -q
 
+  # The evaluation harness is a second, independent suite: it shares no files
+  # with tests/, and until this job existed it ran on nobody's machine but the
+  # author's. 102 tests that never run in CI are 102 tests that rot, and the
+  # README claimed CI ran "the whole thing" while the word eval_sop appeared
+  # nowhere in this file.
+  #
+  # It needs no key and no network: requirements-dev.txt declares numpy, scipy,
+  # scikit-learn and python-dotenv for it, and nothing it imports reaches the
+  # torch/transformers environment that eval_sop/nli.py needs -- verified by
+  # running the suite with those three modules blocked at import.
+  eval-harness:
+    name: Evaluation harness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Harness tests (no key, no network)
+        run: pytest eval_sop/tests -q
+
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
