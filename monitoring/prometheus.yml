@@ -16,10 +16,10 @@ scrape_configs:
       - targets: ["api:8000"]
     metrics_path: "/metrics"
 
-  - job_name: "celery-worker"
-    static_configs:
-      - targets: ["worker:8001"]
-    metrics_path: "/metrics"
+  # No celery-worker job. Nothing in the worker binds a metrics port -- there is
+  # no start_http_server and no second ASGI app, and docker-compose.yml does not
+  # mention 8001 -- so scraping worker:8001 only ever produced a target that is
+  # permanently down. The API's /metrics is the one real endpoint.
 
   - job_name: "prometheus"
     static_configs:

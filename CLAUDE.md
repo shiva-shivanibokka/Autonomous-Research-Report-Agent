@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 119 tests. `eval_sop/tests/` — 126 more.
+- `tests/` — 122 tests. `eval_sop/tests/` — 126 more.
 
 ## The one rule that must never break
 
@@ -94,6 +94,29 @@ can legitimately take, and never let an aggregate average over the difference.
 `results/summary.json` as committed still carries those figures; RESULTS.md §2d
 says which keys to disregard and why they were not regenerated.
 
+### Don't declare an observation you don't make
+
+Same family as the rule above, in the monitoring. `api/metrics.py` declared
+sixteen metrics; the product incremented three. The other thirteen were
+exported, scraped every 15 seconds, and always zero — which a dashboard reads
+as "nothing is happening", not as "nobody wrote this". Six of the seven alert
+rules were keyed to them, so four could never fire whatever the system did, and
+`NoPipelineActivity` (`rate(completions[1h]) == 0` over a counter nothing
+increments) was permanently true. An alert that cannot fire is worse than no
+alert: it is cover that is not there, and only an incident reveals it.
+
+Nothing caught it because a dead metric breaks nothing — it imports, serves and
+scrapes exactly like a live one. So: **a metric goes in the same commit as the
+code that writes it, and an alert in the same commit as the metric it reads.**
+`tests/unit/test_metrics_are_real.py` fails on a metric nothing increments, on
+an alert naming a metric the product does not export, and on a `quantile`
+selector, which matches nothing on a Histogram.
+
+The thirteen were deleted, not wired up. The pipeline already records duration,
+tokens, cost, quality and rounds in `ResearchState` and the per-run telemetry,
+so the data exists if someone wants to export it — but exporting it is a
+feature, and leaving the declarations up meanwhile is the part that misleads.
+
 Before you touch any score, run the `check-a-quality-number` skill.
 
 ## The hook that watches the rule
@@ -162,9 +185,9 @@ in exec form; `python3` does not.
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
-pytest tests               # 119 — the product
+pytest tests               # 122 — the product
 pytest eval_sop/tests      # 126 — the harness
-pytest                     # both, 245; there is no testpaths setting
+pytest                     # both, 248; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs

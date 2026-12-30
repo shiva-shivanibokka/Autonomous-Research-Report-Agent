@@ -223,7 +223,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             119 tests (101 unit + 18 integration); no network, no database, no API keys
+tests/             122 tests (104 unit + 18 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -293,13 +293,13 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest tests               # both (119 tests)
+pytest tests               # both (122 tests)
 pytest eval_sop/tests      # the evaluation harness — a SEPARATE 126 tests
 ```
 
-So the project has **245 tests in two independent suites**: 119 in `tests/` and
+So the project has **248 tests in two independent suites**: 122 in `tests/` and
 126 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 245 — there is no `testpaths` setting to stop it.
+collects **both** suites, all 248 — there is no `testpaths` setting to stop it.
 An earlier version of this line said bare `pytest` gave 87, which was never the
 count of anything here; the sentence then "corrected" itself by claiming 87 was
 what `pytest tests` gives, which was wrong too. Both numbers are now collected
@@ -350,11 +350,19 @@ Step-by-step commands are in [`DEPLOY.md`](./DEPLOY.md).
 
 ## Observability
 
-The Compose stack ships Prometheus metrics (`/metrics`), Grafana dashboards,
-OpenTelemetry traces (a span per LLM call with model, tokens and cost),
-structured JSON logs with per-request IDs, and Alertmanager rules. Tracing
-no-ops when `OTLP_ENDPOINT` is unset, so nothing queues against an unreachable
-collector in environments without one.
+The Compose stack ships Prometheus metrics (`/metrics`), Grafana wired to
+Prometheus as a datasource, OpenTelemetry traces (a span per LLM call with
+model, tokens and cost), structured JSON logs with per-request IDs, and one
+Alertmanager rule. Tracing no-ops when `OTLP_ENDPOINT` is unset, so nothing
+queues against an unreachable collector in environments without one.
+
+Three metrics, and they are the three the product increments: requests by mode,
+failures, and jobs in flight. This file used to say "Grafana dashboards" — there
+are none, only the datasource — and `api/metrics.py` used to declare thirteen
+more metrics that nothing ever wrote to, which six of the seven alert rules were
+keyed to. Those rules could not fire whatever the system did, and one of them
+fired constantly. Both are gone; `api/metrics.py` records why, and a test fails
+if a metric is declared without being incremented.
 
 ---
 

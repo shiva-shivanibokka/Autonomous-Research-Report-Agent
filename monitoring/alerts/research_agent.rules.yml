@@ -1,69 +1,33 @@
+# Every expression here references a metric the product actually increments.
+#
+# Six of the seven rules this file used to carry were keyed to metrics that
+# were declared in api/metrics.py and never written to, so they could not fire
+# whatever the system did: LLMCostSpike (research_llm_cost_usd_total),
+# WorkerQueueBacklog (research_queue_depth), TavilySearchErrors
+# (research_scrape_errors_total), CriticRejectionRateHigh
+# (research_critic_rejections_total) and ReportGenerationSlow
+# (research_report_duration_seconds, which also selected a `quantile` label
+# that a Histogram never emits -- that is a Summary's output).
+# NoPipelineActivity was the other way round: `rate(completions[1h]) == 0` over
+# a counter nothing increments is permanently true, so it fired for ever.
+#
+# The dead metrics were deleted rather than wired up; see api/metrics.py for
+# why, and add a rule back in the same commit that starts recording its metric.
 groups:
   - name: research_agent_alerts
     rules:
 
-      # Report taking too long
-      - alert: ReportGenerationSlow
-        expr: research_report_duration_seconds{quantile="0.95"} > 600
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "95th percentile report generation exceeding 10 minutes"
-          description: "Reports are taking longer than expected. Check worker logs."
-
-      # High error rate
+      # High error rate.
+      #
+      # This is a rate per SECOND, not a ratio: 0.1 is six failed reports a
+      # minute. The summary used to read "> 10%", which this expression has
+      # never measured -- a ratio would need research_report_errors_total over
+      # research_report_requests_total.
       - alert: ReportErrorRateHigh
         expr: rate(research_report_errors_total[5m]) > 0.1
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "Report error rate > 10% in the last 5 minutes"
+          summary: "More than 6 report failures a minute, sustained for 2 minutes"
           description: "Research pipeline is failing frequently. Immediate investigation required."
-
-      # Tavily/LLM failures
-      - alert: TavilySearchErrors
-        expr: rate(research_scrape_errors_total[5m]) > 0.2
-        for: 3m
-        labels:
-          severity: warning
-        annotations:
-          summary: "High scraping error rate — possible Tavily or network issues"
-
-      # Critic rejecting too many claims (quality degradation)
-      - alert: CriticRejectionRateHigh
-        expr: rate(research_critic_rejections_total[10m]) > 5
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Critic flagging >5 claims/minute — research quality may be degrading"
-
-      # Cost spike
-      - alert: LLMCostSpike
-        expr: rate(research_llm_cost_usd_total[1h]) > 1.0
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "LLM cost exceeding $1/hour"
-          description: "Current hourly spend is elevated. Review token budgets."
-
-      # Worker queue depth
-      - alert: WorkerQueueBacklog
-        expr: research_queue_depth > 20
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "More than 20 research jobs queued — consider scaling workers"
-
-      # No reports completed in an hour (pipeline may be broken)
-      - alert: NoPipelineActivity
-        expr: rate(research_report_completions_total[1h]) == 0
-        for: 60m
-        labels:
-          severity: info
-        annotations:
-          summary: "No reports completed in the last hour"
