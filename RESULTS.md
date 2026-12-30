@@ -182,12 +182,28 @@ Examples, all closed-book and passed by **both** judges:
 | Shane Gillis | "I cannot reliably answer this question as it requires information from August 2024…" |
 | Robert E Pattison | "James A. Beaver served as Governor of Pennsylvania in 1886-1887…" (the wrong person) |
 
-**Why this biases the comparison rather than just adding noise.** Refusals are
-not spread evenly: 4 of 12 in closed-book, 5 of 12 in search1, **0 of 12 in the
-full pipeline**. The judges therefore award free credit almost exclusively to
-the two baselines, which inflates them and *understates* the pipeline. Using
-judge accuracy would have been wrong in the direction that flatters the
-weaker conditions.
+**On the direction of the bias — a claim this document got wrong.** An earlier
+version of this section argued that the free credit lands almost entirely on the
+two baselines, because explicit refusals are "4 of 12 closed-book, 5 of 12
+search1, **0 of 12 in the full pipeline**". Those three counts are right, and
+they are also an artefact of how the refusals were counted: the filter matches
+first-person phrasing ("I cannot…", "I do not have…"), and the pipeline does not
+abstain in the first person. It abstains *about its own report* — "The report
+does not contain information about…" — or returns nothing at all. Counting those
+too:
+
+| condition | abstentions | of those, first-person | marked correct by llama | by gemma |
+|---|---|---|---|---|
+| closed_book | 4 | 4 | 3 | 3 |
+| search1 | 5 | 5 | 3 | 5 |
+| pipeline_r2 | **4** | **0** | **3** | **1** |
+
+llama marks three abstentions correct in *every* condition. So the free credit
+is real and the judges are still invalid as an accuracy metric — the 6-of-9 and
+8-of-9 figures above stand — but it is not concentrated in the baselines, and
+the inference that judge accuracy would specifically *understate* the pipeline
+does not follow from this data. Counting a behaviour by the words used to
+express it measures the phrasing, not the behaviour.
 
 **The judges also disagree on the sign of the main comparison.** For (d) vs (b),
 on the same 12 answer pairs: llama 0.750 → 0.917 (pipeline better), gemma
@@ -222,11 +238,20 @@ before/after records are in `eval_sop/evidence/playwright_degraded/`):
 | questions affected | 8 of 12 | — |
 | extracted claims, total | 104 | **158** |
 | report text, total chars | 139,838 | 145,356 |
-| citations, total | 251 | 251 (identical per question) |
+| distinct cited URLs, total | 61 | **92** |
+| of which, questions citing an identical set | — | 4 of 12 |
 
-Citations are unchanged because the Tavily *search* results were cached, so both
-passes cited the same URLs; what changed is how much of those pages was actually
-read. The 4 unaffected questions replayed entirely from the response cache
+An earlier version of this table reported "251 | 251 (identical per question)"
+and argued that citations were unchanged because the Tavily *search* results
+were cached, so both passes cited the same URLs. The saved records do not
+support either half: no quantity in them equals 251, and the cited-URL set is
+identical for only the 4 questions that replayed from the response cache. The
+other 8 each gained URLs and lost none. The claims and character counts in the
+rows above do reproduce from these files exactly, which is why the error went
+unnoticed — the row that was wrong sat between two that were right. The fix's
+real effect is therefore *larger* than this table used to claim: reading more of
+each page produced more claims **and** more distinct sources. The 4 unaffected
+questions replayed entirely from the response cache
 (`llm_calls_from_cache` 0 → 7, wall time ~45 s → 0.01 s, 0 new Tavily credits),
 which is why re-running (d) cost only $0.3263: it paid solely for the 8
 questions whose scraped content changed.
@@ -266,19 +291,41 @@ exceptions" visible in the truncated log is a floor, not a count.
 
 ### 2d. Calibration of the Critic's scores and the per-claim confidence labels
 
-**Computed but not reportable at this n.** `score.py analyze` produced the
-calibration block from the 12 (d) runs, but with 12 runs and 3 strict-match
-successes the AUROCs rest on a handful of points. Not quoted here; the raw
-figures are in `results/summary.json` under `calibration` and
-`critic_vs_computed` for anyone who wants to look.
-
-### 2d. Calibration of the Critic's scores and the per-claim confidence labels
-
-**Not measured.** It needs the (c)/(d) runs. The analysis is already
-implemented in `score.py analyze`:
+**Computed, and mostly not measurable from this run.** `score.py analyze`
+implements the analysis:
 - AUROC of the confidence ordinal vs NLI support;
 - AUROC of Critic quality and coverage vs correctness;
 - Spearman correlations.
+
+Two separate reasons nothing is quoted here. The correctness-based AUROCs ran,
+but with 12 runs and 3 strict-match successes they rest on a handful of points.
+Everything keyed to **NLI support did not run at all** — see the warning below —
+so those entries in `results/summary.json` are null or, where a default stood in
+for a missing judgment, actively wrong. Read `calibration` and
+`critic_vs_computed` there with that in mind.
+
+> **Warning about `results/summary.json` as committed.** The citation-support
+> (NLI) phase never ran for this comparison: `judgments.jsonl` holds 72 records
+> and every one is `kind: "correct"` — not a single `support` record. Three
+> groups of keys are therefore **not measurements**, whatever they say:
+>
+> - `all_cited_pages_unfetchable` (published as `1.0` for search1 and
+>   pipeline_r2) came from a `[True]` default standing in for "no judgment". 115
+>   of the 127 rows in `claims_judged.json` prove it directly: they say every
+>   cited page was unfetchable *and* that none was, which cannot both be true.
+> - `support_rate_*` (published as `0.0`) was computed from only the 12 claims
+>   that cited nothing — counted as unsupported — while all 115 cited claims sat
+>   at `null`. It is a statistic over the claims the metric does not apply to.
+> - `calibration.*support*` and `critic_quality_vs_support_rate` inherit both.
+>
+> `score.py` no longer produces any of these: a missing judgment now reads
+> `null` rather than defaulting to a verdict (`_missing_all`, `_missing_any`,
+> and the `judged_support` check in `analyze`). The committed file predates that
+> and has deliberately **not** been regenerated — re-running the analyser
+> rewrites tracked evidence, and on a fresh checkout the page cache is empty
+> (see defect 4 in CLAUDE.md), which would blank the CSV page excerpts rather
+> than improve them. The strict-match accuracies, costs, token counts and the
+> whole §2a table are unaffected and reproduce exactly.
 
 ## 3. What the numbers do and don't support
 

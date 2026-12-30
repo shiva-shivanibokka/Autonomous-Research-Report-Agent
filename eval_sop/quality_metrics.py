@@ -35,7 +35,11 @@ def domain_diversity(claims: list[dict]) -> dict:
         "n_citations": n,
         "n_domains": len(cnt),
         "unique_ratio": len(cnt) / len(set(cites)),
-        "entropy_norm": ent / math.log(n) if n > 1 else 0.0,
+        # + 0.0 for the same reason the product's source_diversity does it:
+        # when every citation shares one host each term is 0.0, the leading
+        # minus makes the sum -0.0, and a published -0.0 reads as a signed
+        # quantity in a figure that cannot be negative.
+        "entropy_norm": ent / math.log(n) + 0.0 if n > 1 else 0.0,
     }
 
 

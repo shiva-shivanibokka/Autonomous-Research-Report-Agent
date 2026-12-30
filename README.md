@@ -294,12 +294,12 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
 pytest tests               # both (119 tests)
-pytest eval_sop/tests      # the evaluation harness — a SEPARATE 102 tests
+pytest eval_sop/tests      # the evaluation harness — a SEPARATE 125 tests
 ```
 
-So the project has **221 tests in two independent suites**: 119 in `tests/` and
-102 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 221 — there is no `testpaths` setting to stop it.
+So the project has **244 tests in two independent suites**: 119 in `tests/` and
+125 in `eval_sop/tests`. Note that bare `pytest` from the repository root
+collects **both** suites, all 244 — there is no `testpaths` setting to stop it.
 An earlier version of this line said bare `pytest` gave 87, which was never the
 count of anything here; the sentence then "corrected" itself by claiming 87 was
 what `pytest tests` gives, which was wrong too. Both numbers are now collected
@@ -314,8 +314,8 @@ every push — `tests/unit` and `tests/integration` in the `Tests` job,
 `eval_sop/tests` in `Evaluation harness` — alongside a pinned `ruff` and a full
 frontend build. The harness job was added late: for most of this repo's life
 the sentence above said CI ran "the whole thing" while `eval_sop` appeared
-nowhere in `.github/workflows/ci.yml`, so the harness's 102 tests ran only on
-the author's machine.
+nowhere in `.github/workflows/ci.yml`, so the harness's tests (102 at the
+time) ran only on the author's machine.
 `tests/unit/test_regressions.py` pins the specific defects listed below — each
 one lived on a path that only executes with a live model, a real database or a
 second research round, which is exactly why the original suite stayed green while

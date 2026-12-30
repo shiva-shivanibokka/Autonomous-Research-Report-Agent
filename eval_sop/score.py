@@ -18,6 +18,7 @@ import asyncio
 import csv
 import hashlib
 import json
+import math
 import random
 import re
 import string
@@ -196,6 +197,10 @@ def analyze():
     correct = defaultdict(dict)  # run -> judge -> bool
     support = defaultdict(lambda: defaultdict(dict))  # run -> claim -> judge -> list
     missing = defaultdict(dict)
+    # Which judges actually produced support records. A judge absent here did
+    # not run, which is a different thing from running and finding no support --
+    # and the difference has to survive into the published figures.
+    judged_support = {j["judge"] for j in judg if j["kind"] == "support"}
     for j in judg:
         if j["kind"] == "correct":
             correct[j["run"]][j["judge"]] = bool(j["correct"])
@@ -232,15 +237,20 @@ def analyze():
                   "contradicting_sources": c.get("contradicting_sources"),
                   "n_urls": len(c.get("source_urls") or []),
                   "all_urls_were_provided": bool(urls) and all(u in provided for u in urls),
-                  "any_evidence_missing": any(missing[k].get(c["text"], [])),
-                  "all_evidence_missing": bool(urls) and all(missing[k].get(c["text"], [True]))}
+                  "any_evidence_missing": _missing_any(missing[k].get(c["text"])),
+                  "all_evidence_missing": _missing_all(missing[k].get(c["text"]), urls)}
             for jm in (S1, S2):
                 vals = labels.get(jm, [])
-                # Supported if ANY cited page is judged to support it; a claim
-                # with no citation, or no fetchable cited page, is unsupported.
-                cr[f"supported_{jm}"] = any(v is True for v in vals) if urls else False
-                if urls and not vals:
-                    cr[f"supported_{jm}"] = None  # not judged yet
+                # Supported if ANY cited page is judged to support it. An
+                # UNCITED claim is unsupported -- but only once this judge has
+                # actually run; before that the question is unmeasured, not
+                # answered in the negative. Treating "never ran" as False is how
+                # a condition came to publish `support_rate 0.0` computed
+                # entirely from the handful of claims that cited nothing, while
+                # every cited claim sat at None.
+                cr[f"supported_{jm}"] = _supported(
+                    vals, urls, judge_ran=jm in judged_support
+                )
                 if cr[f"supported_{jm}"] is not None:
                     sup_by_judge[jm].append(cr[f"supported_{jm}"])
             if cr.get(f"supported_{S1}") is not None and cr.get(f"supported_{S2}") is not None:
@@ -482,11 +492,11 @@ def analyze():
     }
 
     RES.mkdir(exist_ok=True)
-    (RES / "summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
-    (RES / "per_run.json").write_text(json.dumps(per_run, indent=1, default=str), encoding="utf-8")
-    (RES / "claims_judged.json").write_text(json.dumps(claim_rows, indent=1, default=str), encoding="utf-8")
+    (RES / "summary.json").write_text(json.dumps(_json_safe(summary), indent=1, default=str), encoding="utf-8")
+    (RES / "per_run.json").write_text(json.dumps(_json_safe(per_run), indent=1, default=str), encoding="utf-8")
+    (RES / "claims_judged.json").write_text(json.dumps(_json_safe(claim_rows), indent=1, default=str), encoding="utf-8")
     export_csv(claim_rows)
-    print(json.dumps(summary, indent=1, default=str)[:6000])
+    print(json.dumps(_json_safe(summary), indent=1, default=str)[:6000])
 
 
 def export_csv(claim_rows):
@@ -506,6 +516,63 @@ def export_csv(claim_rows):
             w.writerow([c["condition"], c["qid"], c["seed"], c["context"], c["claim"], u,
                         (page.get("content") or "")[:600].replace("\n", " "),
                         c.get(f"supported_{S1}"), c.get(f"supported_{S2}"), c.get("confidence"), ""])
+
+
+def _supported(vals, urls, *, judge_ran: bool) -> bool | None:
+    """
+    Whether a cited claim is supported by at least one of its cited pages.
+
+    None means unmeasured, and there are two ways to be unmeasured: this judge
+    never ran at all, or it ran but has not reached this claim. Only an UNCITED
+    claim is a real False, and only once the judge has run -- otherwise
+    `support_rate` becomes a mean over exactly the claims the metric does not
+    apply to, which is how `0.0` came to be published for two conditions off 12
+    uncited claims while all 115 cited ones sat at None.
+    """
+    if not judge_ran:
+        return None
+    if not urls:
+        return False
+    if not vals:
+        return None
+    return any(v is True for v in vals)
+
+
+def _missing_any(miss) -> bool | None:
+    """True/False once the fetcher reported, None while it has not."""
+    return any(miss) if miss else None
+
+
+def _missing_all(miss, urls) -> bool | None:
+    """
+    Whether every cited page for this claim was unfetchable.
+
+    None when nothing has reported yet. This used to default to `[True]`, so a
+    claim whose pages were never checked read as "all evidence missing" while
+    `any_evidence_missing` -- defaulting to `[]` -- read False. 115 of the 127
+    committed claim rows carry that impossible pair, and the condition-level
+    `all_cited_pages_unfetchable` was published as 1.0 off the back of it.
+    """
+    if not miss:
+        return None
+    return bool(urls) and all(miss)
+
+
+def _json_safe(o):
+    """
+    NaN, inf and -inf are not JSON. Python writes them as bare tokens that
+    `json.loads` accepts and nothing else does -- `jq`, `JSON.parse` and most
+    other readers reject the file outright. `cohen_kappa` is undefined when two
+    judges agree on everything (chance agreement is total), which is a real
+    answer, and `null` is how JSON says it.
+    """
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: _json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_json_safe(v) for v in o]
+    return o
 
 
 def _mean(xs):

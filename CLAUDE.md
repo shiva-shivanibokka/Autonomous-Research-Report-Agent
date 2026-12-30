@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 119 tests. `eval_sop/tests/` — 102 more.
+- `tests/` — 119 tests. `eval_sop/tests/` — 125 more.
 
 ## The one rule that must never break
 
@@ -72,6 +72,27 @@ the only thing that distinguishes them, which is why
 anything below 2.0 as self-reported — under-claiming is the safe direction.
 `tests/unit/test_regressions.py` pins the version against the marker of the 2.0
 era (the `model_reported_*` fields), so reverting either half fails a test.
+
+### A default is not a measurement
+
+The same mistake the product made with self-reported scores, the eval harness
+made with missing ones. `score.py` filled in a verdict when a judging phase had
+produced nothing — `missing.get(text, [True])` for "were the cited pages
+fetchable", and `False` for "is this claim supported" — and those defaults flowed
+straight into published figures. The citation-support phase never ran for the
+committed comparison, so `all_cited_pages_unfetchable` was published as 1.0 and
+`support_rate_*` as 0.0, neither of them measured. The giveaway was a pair of
+fields that contradicted each other in 115 of 127 rows, which no real
+measurement can do.
+
+So: **when you do not know, write `null`.** Not 0, not False, not the
+conservative-looking option. A reader cannot tell a cautious default from a
+finding, and an aggregate silently turns the default into one. If you add a
+statistic, make its "not yet computed" state distinguishable from every value it
+can legitimately take, and never let an aggregate average over the difference.
+
+`results/summary.json` as committed still carries those figures; RESULTS.md §2d
+says which keys to disregard and why they were not regenerated.
 
 Before you touch any score, run the `check-a-quality-number` skill.
 
@@ -142,8 +163,8 @@ in exec form; `python3` does not.
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
 pytest tests               # 119 — the product
-pytest eval_sop/tests      # 102 — the harness
-pytest                     # both, 221; there is no testpaths setting
+pytest eval_sop/tests      # 125 — the harness
+pytest                     # both, 244; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs
