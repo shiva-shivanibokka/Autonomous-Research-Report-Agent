@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 102 tests. `eval_sop/tests/` — 102 more.
+- `tests/` — 116 tests. `eval_sop/tests/` — 102 more.
 
 ## The one rule that must never break
 
@@ -40,6 +40,7 @@ Today, in `agents/critic_agent.py`:
 | `overall_quality_score` | counted — the average of coverage and diversity |
 | `needs_more_research` | counted — `COVERAGE_THRESHOLD` / `QUALITY_THRESHOLD` |
 | `coverage_score` | **the model's judgement**, and labelled as such in the UI |
+| `converged` | counted — whether the counted bar was met |
 
 `coverage_score` stays the model's on purpose. "Are the sub-questions well
 answered" is not arithmetic, and computing it would be the same mistake
@@ -50,6 +51,27 @@ The model's own four answers are still recorded as `model_reported_*` on
 `self_reported()`. Do not remove either half: that function grades self-report
 against measurement, and with only the computed value it compares a number with
 itself and reports perfect agreement.
+
+### The version is how a reader tells which it is
+
+`QualityReport.schema_version` is **"2.0"**. At "1.0" all four scores were the
+model's own estimate; from "2.0" three are counted and only coverage is its
+judgement.
+
+Move it whenever a score changes source. The commit that introduced the
+counting did not, and the bill came the same day: the hosted page replays a
+recording from the 1.0 era, so the UI had no way to tell the two apart and told
+every visitor that four self-reported numbers had been counted in code. Three of
+those claims were refutable from the same screen — the "mean of coverage and
+diversity" was not the mean of the two figures beside it, and a "counted"
+contradiction rate of 12% is not a whole number of 60 claims.
+
+On the wire an opinion and a measurement are both just a float. This field is
+the only thing that distinguishes them, which is why
+`frontend/components/QualityPanel.tsx` reads it rather than assuming, and treats
+anything below 2.0 as self-reported — under-claiming is the safe direction.
+`tests/unit/test_regressions.py` pins the version against the marker of the 2.0
+era (the `model_reported_*` fields), so reverting either half fails a test.
 
 Before you touch any score, run the `check-a-quality-number` skill.
 
@@ -85,9 +107,11 @@ eleven that must be caught and four that must stay silent; all behave. The hook
 makes you look; the tests decide. It is also silent about `api/` and the
 frontend: by then the value is already published.
 
-It exits 2 so the message reaches the agent rather than the void. Around 100 ms,
-nearly all of it interpreter startup — it varies by machine, so measure it on
-yours rather than trusting this number.
+It exits 2 so the message reaches the agent rather than the void. Around 100 ms
+here (median 106 over 7 runs), of which bare interpreter startup is about half
+(51 ms), not "nearly all" as this line used to claim — the AST walk is the rest.
+Measure it on yours; a reviewer on this same machine got 230 ms by timing it
+through a shell, so the method matters as much as the machine.
 
 `.claude/settings.json` registers it in exec form: `"command": "python"` with
 the script path in `"args"`. That form spawns the executable directly, with no
@@ -117,9 +141,9 @@ in exec form; `python3` does not.
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
-pytest tests               # 102 — the product
+pytest tests               # 116 — the product
 pytest eval_sop/tests      # 102 — the harness
-pytest                     # both, 204; there is no testpaths setting
+pytest                     # both, 218; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs

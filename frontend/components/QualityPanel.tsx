@@ -81,12 +81,37 @@ export default function QualityPanel({ quality }: { quality: Quality }) {
   const conf = quality.confidence_distribution || {};
   const total = LEVELS.reduce((n, l) => n + (conf[l.key] ?? 0), 0);
 
+  // Are three of these scores counted in code, or are all four the model's word?
+  //
+  // QualityReport.schema_version answers that and nothing else can: an opinion
+  // and a measurement are both just a float on the wire. The hosted page
+  // replays a recording made before the counting code existed, so every
+  // "counted in code" sentence below would be false about the numbers actually
+  // on screen if this were assumed rather than read. Anything that is not
+  // recognisably 2.0 or later is treated as self-reported, which is the safe
+  // direction to be wrong in: it under-claims instead of over-claiming.
+  const counted = (Number.parseFloat(quality.schema_version ?? "1.0") || 0) >= 2;
+
   return (
     <div className="panel p-6 sm:p-8">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <span className="flex items-center">
           <span className="eyebrow">Quality assessment</span>
-          <InfoTip text="Four quality scores for this report, carried in the output as data rather than prose. Three are counted in code from the claims themselves; only coverage is the Critic model's judgement, and it says so on its own tooltip. They are what a reader needs to judge how much weight the report deserves — and low numbers are reported rather than hidden, which is the entire point of scoring a report at all." />
+          <InfoTip
+            text={
+              counted
+                ? "Four quality scores for this report, carried in the output as data rather than prose. Three are counted in code from the claims themselves; only coverage is the Critic model's judgement, and it says so on its own tooltip. They are what a reader needs to judge how much weight the report deserves — and low numbers are reported rather than hidden, which is the entire point of scoring a report at all."
+                : "Four quality scores for this report, carried in the output as data rather than prose. In this run all four are the Critic model's own estimate of its own work: the recording predates the code that counts three of them. Read them as the model's opinion, not as measurements — including where they disagree with the figures beside them, which is exactly why the counting code was written."
+            }
+          />
+          {!counted && (
+            <span
+              className="ml-2 rounded-full border border-signal/50 bg-signal/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-signal"
+              title="These four scores are the Critic model's self-report, not counted from the claims."
+            >
+              self-reported
+            </span>
+          )}
         </span>
         <span
           className={`rounded-full border px-3 py-1 font-mono text-[11px] uppercase tracking-wider ${
@@ -104,23 +129,39 @@ export default function QualityPanel({ quality }: { quality: Quality }) {
         <Meter
           label="Overall"
           value={quality.overall_quality_score}
-          tip="The mean of coverage and source diversity, computed in code rather than judged by the model. Treat it as the headline: a report scoring below about 60% is worth reading with the contradiction map open beside it."
+          tip={
+            counted
+              ? "The mean of coverage and source diversity, computed in code rather than judged by the model. Treat it as the headline: a report scoring below about 60% is worth reading with the contradiction map open beside it."
+              : "The Critic model's own headline figure. Do not expect it to be the mean of the coverage and diversity numbers beside it — nothing computed it from them, the model simply reported all three, and in this run they do not reconcile."
+          }
         />
         <Meter
           label="Coverage"
           value={quality.coverage_score}
-          tip="How much of the decomposed question actually got answered. The Orchestrator splits the query into sub-questions; this is the fraction the evidence genuinely addressed, not the fraction attempted. The one score here that is the Critic model's judgement rather than a count — because “well answered” is not arithmetic."
+          tip={
+            counted
+              ? "How much of the decomposed question actually got answered. The Orchestrator splits the query into sub-questions; this is the fraction the evidence genuinely addressed, not the fraction attempted. The one score here that is the Critic model's judgement rather than a count — because “well answered” is not arithmetic."
+              : "How much of the decomposed question actually got answered. The Orchestrator splits the query into sub-questions; this is the fraction the model judged the evidence genuinely addressed. “Well answered” is not arithmetic, so this score is the model's judgement in every version of the pipeline — here it just happens to share that status with the other three."
+          }
         />
         <Meter
           label="Source diversity"
           value={quality.source_diversity_score}
-          tip="How spread across domains the evidence is, as normalised entropy over the cited hosts: 0% is one publisher, 100% is a different publisher for every citation. Many citations from one site is weak triangulation however confident the prose sounds — the Sources panel below shows the actual domain breakdown."
+          tip={
+            counted
+              ? "How spread across domains the evidence is, as normalised entropy over the cited hosts: 0% is one publisher, 100% is a different publisher for every citation. Many citations from one site is weak triangulation however confident the prose sounds — the Sources panel below shows the actual domain breakdown."
+              : "How spread across domains the evidence is — as the Critic model estimated it, not as a count. Computing normalised entropy over the hosts in the Sources panel below gives a substantially higher figure than the one shown here, which is the kind of gap that made counting these in code worth doing."
+          }
         />
         <Meter
           label="Contradiction rate"
           value={quality.contradiction_rate}
           invert
-          tip="The share of claims the Analyst found contradicting evidence for, counted from the claims themselves. Inverted: low is good. A non-zero rate is not a defect — it means the pipeline found real disagreement in the literature and said so rather than smoothing it over."
+          tip={
+            counted
+              ? "The share of claims the Analyst found contradicting evidence for, counted from the claims themselves. Inverted: low is good. A non-zero rate is not a defect — it means the pipeline found real disagreement in the literature and said so rather than smoothing it over."
+              : "The share of claims with contradicting evidence, as the Critic model estimated it. Inverted: low is good. Treat this one with particular suspicion: this run reports a non-zero rate while its own contradiction map is empty and not one claim is marked contested, and a rate counted over these claims could not have produced this number."
+          }
         />
       </div>
 
@@ -129,7 +170,7 @@ export default function QualityPanel({ quality }: { quality: Quality }) {
           <Stat
             label="Sources"
             value={quality.total_sources_consulted}
-            tip="Unique URLs cited in the final report, accumulated across every research round."
+            tip="Unique URLs the report drew on, accumulated across every research round. The citation list further down is capped at 30 entries, so this figure can be larger than the number of sources listed there."
           />
           <Stat
             label="Claims"

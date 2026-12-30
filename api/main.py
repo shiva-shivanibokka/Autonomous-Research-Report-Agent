@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 
 import structlog
 from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -46,6 +48,7 @@ from api.jobs import (
 from api.metrics import (
     REPORT_ERRORS,
     REPORT_REQUESTS,
+    release_active_job,
     track_active_jobs,
 )
 from api.worker import submit_report_job
@@ -278,8 +281,13 @@ async def generate_report(request: Request, body: ReportRequest):
         task = asyncio.create_task(run_job_inline(**job_kwargs))
         _inline_tasks.add(task)
         task.add_done_callback(_inline_tasks.discard)
-
-    track_active_jobs()
+        # Counted here and nowhere else. `research_active_jobs` can only be kept
+        # honest for jobs this process owns: a Celery job finishes in another
+        # process with its own registry, so incrementing on submission there
+        # produced a gauge that only ever went up. Watch the queue for those.
+        # The callback fires whether the job succeeded, failed or was cancelled.
+        track_active_jobs()
+        task.add_done_callback(lambda _t: release_active_job())
     log.info(
         "report_job_submitted",
         job_id=job_id,
@@ -379,6 +387,71 @@ async def list_reports(
 # ---------------------------------------------------------------------------
 # Error handlers
 # ---------------------------------------------------------------------------
+# Field names whose VALUE must never travel back to the client, however it got
+# into the error. Matched as substrings and case-folded, because over-redacting
+# a validation echo costs a reader nothing and under-redacting costs a key.
+_SECRET_NAME_PARTS = ("key", "token", "secret", "password", "authorization", "cred")
+
+
+def _looks_secret(name: object) -> bool:
+    return isinstance(name, str) and any(
+        part in name.casefold() for part in _SECRET_NAME_PARTS
+    )
+
+
+def _scrub(value: object) -> object:
+    """Replace every secret-named field anywhere inside `value`."""
+    if isinstance(value, dict):
+        return {
+            k: ("[redacted]" if _looks_secret(k) else _scrub(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """
+    422s, with the caller's own API key taken back out of them.
+
+    Pydantic attaches the offending input to each error, and for a `missing`
+    error that input is the WHOLE request body -- so a request that merely
+    forgot a required field had its `api_key` echoed verbatim in the response,
+    which `frontend/lib/api.ts` renders and any proxy logging 4xx bodies keeps.
+    The key never reaches the handler, so none of the care taken further in
+    about not persisting it applied here.
+
+    The body is still described well enough to fix the request; only the secret
+    values are replaced.
+    """
+    errors = []
+    for err in exc.errors():
+        e = dict(err)
+        loc = e.get("loc") or ()
+        if "input" in e:
+            # A scalar input is the field's own value: redact it when the field
+            # itself is the secret one. A dict/list input is scrubbed per key.
+            e["input"] = (
+                "[redacted]"
+                if loc
+                and _looks_secret(loc[-1])
+                and not isinstance(e["input"], (dict, list))
+                else _scrub(e["input"])
+            )
+        e.pop("ctx", None)  # may carry the raw value inside an exception repr
+        errors.append(e)
+
+    log.info(
+        "request_validation_failed",
+        path=request.url.path,
+        fields=[".".join(str(x) for x in (e.get("loc") or ())) for e in errors],
+        request_id=getattr(request.state, "request_id", None),
+    )
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     REPORT_ERRORS.inc()

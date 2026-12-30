@@ -9,6 +9,51 @@ layouts in TypeScript.
 from __future__ import annotations
 
 
+def _as_mapping(value: object) -> dict:
+    """
+    A model-supplied field read as `{heading: prose}`.
+
+    Every field here arrives from an LLM, so the dict was always read with
+    `.get()` -- and then `.items()` was called on whatever came back. A Writer
+    that returned `detailed_sections` as a list or a string raised
+    AttributeError inside the renderer, and because `api/main.py` renders the
+    stored dict on every read, that made each later fetch of the report a 500,
+    permanently, on a job recorded as completed. The schema check in
+    writer_agent is deliberately non-fatal, so a wrong-typed section is stored
+    by design; the renderer has to survive it.
+
+    A non-mapping is not discarded -- it is presented under one heading, so the
+    reader still gets the content.
+    """
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        return {"Report": value}
+    if isinstance(value, (list, tuple)) and value:
+        return {f"Section {i}": str(v) for i, v in enumerate(value, 1)}
+    return {}
+
+
+def _as_records(value: object) -> list[dict]:
+    """A model-supplied list of objects (competitors, related works)."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [
+        v if isinstance(v, dict) else {"name": str(v), "title": str(v)} for v in value
+    ]
+
+
+def _as_bullets(value: object) -> list[str]:
+    """A model-supplied list of strings. A bare string is one bullet, not N chars."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, dict):
+        return [f"**{k}:** {v}" for k, v in value.items()]
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value]
+    return []
+
+
 def render_report_markdown(report: dict, mode: str) -> str:
     """Turn a report dict + its mode into a Markdown document."""
     if not report:
@@ -19,7 +64,7 @@ def render_report_markdown(report: dict, mode: str) -> str:
     if mode == "competitive_intelligence":
         lines.append(f"## Executive Summary\n{report.get('executive_summary', '')}\n")
         lines.append(f"## Market Overview\n{report.get('market_overview', '')}\n")
-        for comp in report.get("competitors", []):
+        for comp in _as_records(report.get("competitors")):
             lines.append(f"### {comp.get('name', 'Competitor')}")
             lines.append(f"**Position:** {comp.get('market_position', '')}")
             lines.append(f"**Strengths:** {', '.join(comp.get('strengths', []))}")
@@ -29,17 +74,21 @@ def render_report_markdown(report: dict, mode: str) -> str:
         )
         lines.append(
             "## Whitespace Opportunities\n"
-            + "\n".join(f"- {w}" for w in report.get("whitespace_opportunities", []))
+            + "\n".join(
+                f"- {w}" for w in _as_bullets(report.get("whitespace_opportunities"))
+            )
         )
         lines.append(
             "\n## Strategic Recommendations\n"
-            + "\n".join(f"- {r}" for r in report.get("strategic_recommendations", []))
+            + "\n".join(
+                f"- {r}" for r in _as_bullets(report.get("strategic_recommendations"))
+            )
         )
 
     elif mode == "investment_thesis":
         lines.append(f"## Executive Summary\n{report.get('executive_summary', '')}\n")
         lines.append(f"## Thesis\n{report.get('thesis_statement', '')}\n")
-        sizing = report.get("market_sizing", {})
+        sizing = _as_mapping(report.get("market_sizing"))
         if sizing:
             lines.append(
                 "## Market Sizing\n"
@@ -47,21 +96,21 @@ def render_report_markdown(report: dict, mode: str) -> str:
             )
         lines.append(
             "\n## Bull Case\n"
-            + "\n".join(f"- {b}" for b in report.get("bull_case", []))
+            + "\n".join(f"- {b}" for b in _as_bullets(report.get("bull_case")))
         )
         lines.append(
             "\n## Bear Case\n"
-            + "\n".join(f"- {b}" for b in report.get("bear_case", []))
+            + "\n".join(f"- {b}" for b in _as_bullets(report.get("bear_case")))
         )
         lines.append(
             "\n## Risk Factors\n"
-            + "\n".join(f"- {r}" for r in report.get("risk_factors", []))
+            + "\n".join(f"- {r}" for r in _as_bullets(report.get("risk_factors")))
         )
 
     elif mode == "academic_literature_review":
         lines.append(f"## Abstract\n{report.get('abstract', '')}\n")
         lines.append(f"## Introduction\n{report.get('introduction', '')}\n")
-        for work in report.get("related_works", []):
+        for work in _as_records(report.get("related_works")):
             title = work.get("title", "Untitled")
             authors = work.get("authors", "")
             year = work.get("year", "")
@@ -75,20 +124,20 @@ def render_report_markdown(report: dict, mode: str) -> str:
         )
         lines.append(
             "\n## Research Gaps\n"
-            + "\n".join(f"- {g}" for g in report.get("research_gaps", []))
+            + "\n".join(f"- {g}" for g in _as_bullets(report.get("research_gaps")))
         )
         lines.append(
             "\n## Future Directions\n"
-            + "\n".join(f"- {d}" for d in report.get("future_directions", []))
+            + "\n".join(f"- {d}" for d in _as_bullets(report.get("future_directions")))
         )
 
     else:  # general
         lines.append(f"## Executive Summary\n{report.get('executive_summary', '')}\n")
         lines.append(
             "## Key Findings\n"
-            + "\n".join(f"- {f}" for f in report.get("key_findings", []))
+            + "\n".join(f"- {f}" for f in _as_bullets(report.get("key_findings")))
         )
-        for section, content in report.get("detailed_sections", {}).items():
+        for section, content in _as_mapping(report.get("detailed_sections")).items():
             lines.append(f"\n## {section}\n{content}")
         lines.append(
             f"\n## Confidence Assessment\n{report.get('confidence_assessment', '')}"

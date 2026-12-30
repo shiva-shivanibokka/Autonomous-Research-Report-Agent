@@ -109,7 +109,11 @@ def source_diversity(claims: Sequence[Claim]) -> float:
         return 0.0
     counts = Counter(domains)
     entropy = -sum((k / n) * math.log(k / n) for k in counts.values())
-    return entropy / math.log(n)
+    # `+ 0.0` normalises negative zero. With every citation on one host the sum
+    # is 0.0 and negating it gives -0.0, which satisfies `ge=0.0` and reaches
+    # the UI and the JSON as "-0.0" -- a published quality score with a minus
+    # sign in front of it.
+    return entropy / math.log(n) + 0.0
 
 
 def overall_quality(coverage: float, diversity: float) -> float:
@@ -383,7 +387,14 @@ Review these findings and:
     # time any later node sees it the distinction is gone. That is why converged
     # used to be hardcoded True in the Fact-Checker and the "max rounds reached"
     # note in the Writer was unreachable.
-    state.converged = not (wants_more and not rounds_left)
+    # `not wants_more`, with no round term. Whether the counted bar was met is a
+    # fact about the research; how many rounds were left is a fact about the
+    # budget, and ANDing the second in made the field say "converged" for a run
+    # that failed the bar on round 1 with nothing flagged to re-research -- the
+    # precise case the paragraph above says is not convergence. Intermediate
+    # rounds overwrite this on their own Critic pass, so the value the Writer
+    # publishes is always the last round's verdict on the bar.
+    state.converged = not wants_more
 
     critic_output = CriticAgentOutput(
         flagged_claims=flagged,

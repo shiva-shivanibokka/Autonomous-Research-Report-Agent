@@ -1,5 +1,7 @@
 """Unit tests for report -> Markdown rendering."""
 
+import pytest
+
 from agents.report_format import render_report_markdown
 
 
@@ -129,3 +131,116 @@ def test_citation_without_domain_or_date_still_renders():
     md = render_report_markdown(report, "general")
     assert "1. [Bare](https://a.example)" in md
     assert "—" not in md.split("## Citations")[1]
+
+
+# ---------------------------------------------------------------------------
+# The salvage path, and a renderer that has to survive the model
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "general",
+        "competitive_intelligence",
+        "investment_thesis",
+        "academic_literature_review",
+    ],
+)
+def test_unparseable_writer_output_survives_in_every_report_mode(monkeypatch, mode):
+    """
+    When the Writer's JSON neither parses nor repairs, the research is already
+    done and paid for, so the raw output is salvaged into a report. That
+    fallback used to be built in the general shape whatever the mode was, and
+    `render_report_markdown` reads `detailed_sections` only in its general
+    branch -- so three modes out of four rendered a title over empty headings
+    and dropped the salvaged text entirely. The academic branch dropped the
+    "parsing failed" notice too, because it reads `abstract`, so the reader was
+    not even told why the report was blank.
+    """
+    import asyncio
+
+    from agents.report_format import render_report_markdown
+    from agents.schemas import (
+        AnalystAgentOutput,
+        Claim,
+        ConfidenceLevel,
+        ReportMode,
+        ResearchState,
+    )
+
+    body = "THE-PAID-FOR-MODEL-OUTPUT"
+
+    async def unparseable(*, system, user, agent_name="unknown", **_):
+        return body, 10, 10, 0.0
+
+    # Patched where it is USED, not where it is defined. writer_agent.py does
+    # `from agents.llm_client import call_llm`, so it holds its own reference
+    # and patching the client module leaves it untouched -- which made this
+    # test pass alone (it imported the writer after the patch, so the import
+    # picked up the stub) and fail in the full suite, where another module had
+    # already imported the writer. An order-dependent test is worse than none.
+    import agents.writer_agent as writer_module
+
+    monkeypatch.setattr(writer_module, "call_llm", unparseable)
+
+    from agents.writer_agent import run_writer_agent
+
+    state = ResearchState(
+        query="Does this question look long enough?", report_mode=ReportMode(mode)
+    )
+    state.analyst_outputs = [
+        AnalystAgentOutput(
+            sub_question="sq",
+            key_claims=[
+                Claim(
+                    text="c",
+                    source_urls=["https://a.example/1"],
+                    confidence=ConfidenceLevel.MEDIUM,
+                    supporting_sources=1,
+                )
+            ],
+            contradictions_found=0,
+            avg_confidence=0.5,
+        )
+    ]
+    asyncio.run(run_writer_agent(state))
+
+    markdown = render_report_markdown(state.final_report or {}, mode=mode)
+    assert body in markdown, f"{mode} threw away the output it had already paid for"
+    assert "parsing failed" in markdown.lower(), f"{mode} does not say why it is bare"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("detailed_sections", ["Section A", "Section B"]),
+        ("detailed_sections", "a bare string"),
+        ("key_findings", "a bare string"),
+        ("competitors", ["NameOnly"]),
+        ("market_sizing", ["not", "a", "mapping"]),
+        ("related_works", ["NameOnly"]),
+        ("research_gaps", {"gap": "described as a mapping"}),
+    ],
+)
+def test_a_wrong_typed_field_degrades_instead_of_breaking_every_later_read(
+    field, value
+):
+    """
+    `writer_agent` validates the report against its mode schema NON-FATALLY --
+    a wrong-typed section is logged and stored anyway, on purpose, because 90%
+    of a report beats none. `api/main.py` then renders the stored dict on every
+    `GET /report/{job_id}`, so a field the renderer could not iterate turned
+    every later read of that report into a 500, for ever, on a job recorded as
+    completed. One malformed model reply, and the report was unreachable.
+
+    Degrading is the contract: the content still has to appear somewhere.
+    """
+    from agents.report_format import render_report_markdown
+
+    for mode in (
+        "general",
+        "competitive_intelligence",
+        "investment_thesis",
+        "academic_literature_review",
+    ):
+        markdown = render_report_markdown({"title": "T", field: value}, mode=mode)
+        assert markdown.startswith("# T")

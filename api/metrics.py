@@ -132,5 +132,12 @@ def track_active_jobs():
 
 
 def release_active_job():
-    """Decrement active job counter when a job completes."""
+    """
+    Decrement the active job counter when a job completes.
+
+    For a long time nothing called this, so `research_active_jobs` was a count
+    of every job ever submitted -- the one number a capacity dashboard or an
+    autoscaler reads. `/health` computed the real figure from the task set and
+    quietly disagreed with it.
+    """
     ACTIVE_JOBS.dec()

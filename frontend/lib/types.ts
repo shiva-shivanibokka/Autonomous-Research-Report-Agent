@@ -39,6 +39,11 @@ export interface StatusResponse {
 }
 
 export interface Quality {
+  // Which era of the quality contract this payload comes from. "1.0" means all
+  // four scores are the Critic model's self-report; "2.0" and up means three of
+  // them are counted in code. Optional because a payload predating the field
+  // should read as 1.0 rather than crash. See QualityPanel.
+  schema_version?: string;
   coverage_score: number;
   source_diversity_score: number;
   contradiction_rate: number;

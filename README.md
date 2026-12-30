@@ -41,7 +41,7 @@ A multi-agent pipeline that researches the open web and writes **cited, quality-
 - **Hardest problems solved:** orchestrating a stateful multi-agent graph with a conditional re-research loop under a hard token budget; a **provider-agnostic BYOK LLM layer** (Anthropic, OpenAI, Google, Groq) behind one interface; and making a pipeline that cannot be cheaply hosted still demonstrable and honest about it.
 - **Stack:** Python · LangGraph · FastAPI · Pydantic · Celery/Redis (optional) · Postgres (optional) · Playwright · Prometheus/Grafana/OpenTelemetry · **Next.js 14 + TypeScript + Tailwind**.
 - **If you only read one other file:** [`docs/working-with-ai-tools.md`](docs/working-with-ai-tools.md) — why three of this pipeline's four quality scores were the model's opinion, how to tell arithmetic from judgement, and the wrong turn the fix took first.
-- **Worth reading:** [Notable fixes](#notable-fixes) — nine defects found by *running* the thing, every one invisible to a green test suite.
+- **Worth reading:** [Notable fixes](#notable-fixes) — eleven defects found by *running* the thing, every one invisible to a green test suite.
 
 ---
 
@@ -104,8 +104,14 @@ be lying about its own work.
 Re-record it (or run a different question) with:
 
 ```bash
-python scripts/record_demo_run.py --query "your question"
+python scripts/record_demo_run.py --query "your question" --i-want-to-spend-real-money
 ```
+
+That flag is not decoration: without it the script exits before it does
+anything. `--dry-run` is **not** the cheap way to try this — it skips only the
+*write*, after the pipeline has already run and billed, and it is the one path
+that spends without the confirmation flag. Read the `record-a-new-demo-run`
+skill before running either.
 
 The recorder **refuses to write** if a key-shaped string appears anywhere in the
 payload, if the artifact exceeds its size cap, or if the run produced no claims
@@ -217,7 +223,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             102 tests (85 unit + 17 integration); no network, no database, no API keys
+tests/             116 tests (98 unit + 18 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -287,15 +293,17 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest tests               # both (102 tests)
+pytest tests               # both (116 tests)
 pytest eval_sop/tests      # the evaluation harness — a SEPARATE 102 tests
 ```
 
-So the project has **204 tests in two independent suites**: 102 in `tests/` and
+So the project has **218 tests in two independent suites**: 116 in `tests/` and
 102 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 204 — there is no `testpaths` setting to stop it.
-An earlier version of this line said `pytest` gave 87, which is what
-`pytest tests` gives. Collected with `pytest --collect-only -q` on each path
+collects **both** suites, all 218 — there is no `testpaths` setting to stop it.
+An earlier version of this line said bare `pytest` gave 87, which was never the
+count of anything here; the sentence then "corrected" itself by claiming 87 was
+what `pytest tests` gives, which was wrong too. Both numbers are now collected
+rather than recalled. Collected with `pytest --collect-only -q` on each path
 rather than typed — an earlier version of these lines said `tests/` held 83 and
 described the harness as "104 tests from the line above", which both understated
 `tests/` and implied the harness was a subset of it. It is not; the two share no
@@ -306,8 +314,8 @@ every push — `tests/unit` and `tests/integration` in the `Tests` job,
 `eval_sop/tests` in `Evaluation harness` — alongside a pinned `ruff` and a full
 frontend build. The harness job was added late: for most of this repo's life
 the sentence above said CI ran "the whole thing" while `eval_sop` appeared
-nowhere in `.github/workflows/ci.yml`, so those 102 tests ran only on the
-author's machine.
+nowhere in `.github/workflows/ci.yml`, so the harness's 102 tests ran only on
+the author's machine.
 `tests/unit/test_regressions.py` pins the specific defects listed below — each
 one lived on a path that only executes with a live model, a real database or a
 second research round, which is exactly why the original suite stayed green while

@@ -236,7 +236,19 @@ class ConfidenceDistribution(BaseModel):
 class QualityReport(BaseModel):
     """Machine-readable quality metadata attached to every report."""
 
-    schema_version: str = "1.0"
+    # 2.0 because the MEANING of three fields below changed, not their shape.
+    #
+    # At 1.0, all four scores were the Critic model's own estimates. From 2.0,
+    # source_diversity_score, contradiction_rate and overall_quality_score are
+    # counted in code and only coverage_score is the model's judgement.
+    #
+    # The commit that made that change left this at "1.0", and the cost was
+    # immediate: the hosted page replays a recording made before it, so the UI
+    # had no way to tell the two eras apart and told every visitor that four
+    # self-reported numbers had been counted. A consumer cannot distinguish an
+    # opinion from a measurement by looking at a float -- this field is the only
+    # thing that carries that, so move it whenever a score changes source.
+    schema_version: str = "2.0"
     coverage_score: float
     source_diversity_score: float
     contradiction_rate: float
@@ -427,14 +439,60 @@ class ResearchState(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     def collected_claims(self) -> list[Claim]:
-        """Approved claims carried from earlier rounds plus this round's claims."""
-        claims = list(self.carried_claims)
-        seen = {c.text for c in claims}
+        """
+        Approved claims carried from earlier rounds plus this round's claims,
+        deduplicated by text with the duplicates' EVIDENCE merged in.
+
+        The merge is the point. This used to keep the first claim with a given
+        text and discard the rest outright, which threw away their
+        `source_urls` and `contradicting_sources` -- both inputs to numbers the
+        product publishes. Two analysts independently finding the same sentence
+        on two different publishers is the strongest corroboration this
+        pipeline can produce, and first-wins scored it `source_diversity_score`
+        0.0, "all one site": the exact direction a diversity score must never
+        err, and the same direction the unique-ratio rewrite was done to fix. A
+        claim another analyst found contradicting evidence for likewise
+        contributed nothing to `contradiction_rate`, because the uncontested
+        copy happened to arrive first.
+
+        `contradicting_sources` and `supporting_sources` take the maximum rather
+        than the sum: the analysts' source sets may overlap, so adding them
+        would overstate corroboration. The max cannot, and for
+        `contradiction_rate` -- which only asks whether a claim is contested at
+        all -- it is exact.
+        """
+        # Copies throughout: this is a getter, and callers run it more than once.
+        # Merging into the state's own Claim objects would edit analyst_outputs
+        # as a side effect of reading it.
+        claims = [c.model_copy(deep=True) for c in self.carried_claims]
+        by_text = {c.text: c for c in claims}
+
         for analyst_out in self.analyst_outputs:
             for claim in analyst_out.key_claims:
-                if claim.text not in seen:
-                    claims.append(claim)
-                    seen.add(claim.text)
+                kept = by_text.get(claim.text)
+                if kept is None:
+                    fresh = claim.model_copy(deep=True)
+                    claims.append(fresh)
+                    by_text[claim.text] = fresh
+                    continue
+
+                # Union the URLs, first-seen order kept so citation numbering
+                # stays stable across rounds.
+                for url in claim.source_urls:
+                    if url not in kept.source_urls:
+                        kept.source_urls.append(url)
+
+                kept.contradicting_sources = max(
+                    kept.contradicting_sources, claim.contradicting_sources
+                )
+                kept.supporting_sources = max(
+                    kept.supporting_sources, claim.supporting_sources
+                )
+                if kept.contradiction_detail is None:
+                    kept.contradiction_detail = claim.contradiction_detail
+                if kept.data_point is None:
+                    kept.data_point = claim.data_point
+
         return claims
 
 

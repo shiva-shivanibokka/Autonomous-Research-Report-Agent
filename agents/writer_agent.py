@@ -444,16 +444,51 @@ Cite sources using their URLs. Be factual and precise."""
         if body.startswith("```"):
             body = body.split("\n", 1)[-1]
         body = body.removesuffix("```").strip()
+        notice = (
+            "The report could not be parsed into sections. The model's full "
+            "output is reproduced below."
+        )
+        failed = "Report parsing failed — raw model output included above."
+
+        # Written into the fields the REQUESTED mode actually renders.
+        #
+        # This used to build a general-shaped dict whatever the mode was, so
+        # `render_report_markdown` -- which reads `detailed_sections` only in
+        # its general branch -- dropped the entire salvaged output for the other
+        # three modes and emitted a title over empty headings. The academic mode
+        # dropped the notice too, because that branch reads `abstract` rather
+        # than `executive_summary`, so the reader was not even told the parse had
+        # failed. The whole point of this path is that the research is already
+        # paid for; silently discarding it in three modes out of four defeats it.
+        fallback_by_mode = {
+            "competitive_intelligence": {
+                "executive_summary": notice,
+                "market_overview": body,
+                "competitive_matrix_summary": failed,
+            },
+            "investment_thesis": {
+                "executive_summary": notice,
+                "thesis_statement": body,
+                "risk_factors": [failed],
+            },
+            "academic_literature_review": {
+                "abstract": notice,
+                "introduction": body,
+                "research_gaps": [failed],
+            },
+        }
         report_dict = {
             "title": f"Research Report: {state.query[:80]}",
-            "executive_summary": (
-                "The report could not be parsed into sections. The model's full "
-                "output is reproduced below."
-            ),
-            "key_findings": [],
-            "detailed_sections": {"Full Report": body},
             "confidence_assessment": quality.convergence_note,
-            "limitations": "Report parsing failed — raw model output included above.",
+            "limitations": failed,
+            **fallback_by_mode.get(
+                mode,
+                {
+                    "executive_summary": notice,
+                    "key_findings": [],
+                    "detailed_sections": {"Full Report": body},
+                },
+            ),
         }
 
     # Inject shared fields into all report modes

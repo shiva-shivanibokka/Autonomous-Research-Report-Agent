@@ -231,8 +231,9 @@ same defect in prose:
 
 ## The same discipline, in two other repositories
 
-Three codebases here hit the same class of defect from different directions,
-and the three fixes are worth reading together:
+This repository and the two below hit the same class of defect from different
+directions, and the three fixes are worth reading together — the third being the
+one you are reading, described above:
 
 - **[Autonomous-ML-Pipeline-Builder](https://github.com/shiva-shivanibokka/Autonomous-ML-Pipeline-Builder)**
   — a prompt told the model not to leak test data into training. Nothing

@@ -254,3 +254,40 @@ def test_fallback_can_be_enabled_deliberately(monkeypatch):
         assert resp.status_code == 503
 
     importlib.reload(main)
+
+
+# ---------------------------------------------------------------------------
+# The caller's own API key, handed back in a validation error
+# ---------------------------------------------------------------------------
+def test_a_validation_error_does_not_echo_the_callers_api_key(client):
+    """
+    Pydantic attaches the offending input to every error, and for a `missing`
+    error that input is the entire request body. So a request that merely forgot
+    `query` had its `api_key` returned verbatim in the 422 -- rendered by the
+    frontend, and kept by any proxy that logs 4xx bodies. The key never reaches
+    the handler, so nothing downstream could protect it.
+
+    Checked for the key's VALUE, not for the string "redacted": a handler that
+    stopped redacting but kept the word somewhere would still pass that.
+    """
+    secret = "sk-ant-api03-ThisIsTheCallersOwnKey"
+
+    r = client.post(
+        "/report/generate", json={"api_key": secret, "report_mode": "general"}
+    )
+    assert r.status_code == 422
+    assert secret not in r.text
+
+    # Still usable as an error: it names the field that was actually missing.
+    assert any(e["loc"] == ["body", "query"] for e in r.json()["detail"])
+
+    # And when the key itself is what failed validation, the value stays out too.
+    r2 = client.post(
+        "/report/generate",
+        json={
+            "query": "a question long enough to pass validation",
+            "api_key": "x" * 500,
+        },
+    )
+    assert r2.status_code == 422
+    assert "x" * 500 not in r2.text

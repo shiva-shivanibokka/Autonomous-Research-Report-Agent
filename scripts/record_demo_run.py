@@ -15,9 +15,16 @@ What makes this honest rather than a mockup:
     a recording, when it was made, and how long the real run took.
 
 Usage:
-    python scripts/record_demo_run.py                 # default query
-    python scripts/record_demo_run.py --query "..."   # your own
-    python scripts/record_demo_run.py --dry-run       # run, print, write nothing
+    python scripts/record_demo_run.py --i-want-to-spend-real-money
+    python scripts/record_demo_run.py --query "..." --i-want-to-spend-real-money
+
+The confirmation flag is required: without it this script exits before doing
+anything. There is no free way to exercise it. `--dry-run` is NOT one -- it
+skips only the WRITE, after the pipeline has already run and billed, and it is
+the one path that spends without the confirmation flag. This block used to list
+the two unflagged invocations above as if they worked, and `--dry-run` as "run,
+print, write nothing"; argparse prints this docstring as the description, so
+`--help` led with that and corrected itself further down.
 
 Requires TAVILY_API_KEY and ANTHROPIC_API_KEY in .env. The key is read here and
 passed straight to the pipeline; nothing is written to the recording that was

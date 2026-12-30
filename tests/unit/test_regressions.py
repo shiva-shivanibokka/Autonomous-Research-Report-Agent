@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import BaseModel
 
-from agents.critic_agent import CriticStructuredOutput
+from agents.critic_agent import CriticStructuredOutput, needs_more_research
 from agents.llm_client import (
     _max_tokens_param_for,
     compute_cost,
@@ -107,6 +107,9 @@ def test_citations_survive_the_re_research_loop():
 # ---------------------------------------------------------------------------
 # converged was hardcoded True
 # ---------------------------------------------------------------------------
+# The parametrised counterpart lives with the quality-score tests below: what
+# `converged` means is now a question about the counted bar, so it needs the
+# real Critic node and the stubbed-model helper defined down there.
 def _critic_result(needs_more: bool) -> CriticStructuredOutput:
     return CriticStructuredOutput(
         flagged_claims=[],
@@ -117,28 +120,6 @@ def _critic_result(needs_more: bool) -> CriticStructuredOutput:
         needs_more_research=needs_more,
         critic_notes="",
     )
-
-
-@pytest.mark.parametrize(
-    ("needs_more", "current_round", "max_rounds", "expected_converged"),
-    [
-        (False, 0, 3, True),  # critic satisfied on round 1
-        (True, 0, 3, True),  # wants more and can have it — not yet a failure
-        (True, 2, 3, False),  # wants more, no rounds left → did NOT converge
-        (False, 2, 3, True),  # satisfied on the last round
-    ],
-)
-def test_converged_reflects_the_critic_not_a_constant(
-    needs_more, current_round, max_rounds, expected_converged
-):
-    """
-    The value the Writer reports as QualityReport.converged. It was set to True
-    unconditionally in the Fact-Checker, which made the metric meaningless and
-    the "did not converge" branch unreachable.
-    """
-    rounds_left = current_round < max_rounds - 1
-    converged = not (needs_more and not rounds_left)
-    assert converged is expected_converged
 
 
 def test_fact_checker_does_not_force_convergence():
@@ -489,6 +470,71 @@ def test_a_claim_with_no_usable_url_is_dropped_not_counted_as_a_publisher():
     )
 
 
+def test_a_duplicate_claim_contributes_its_evidence_instead_of_being_dropped():
+    """
+    `collected_claims()` dedupes by exact text. It used to keep the first copy
+    and discard the rest, which threw away their `source_urls` and
+    `contradicting_sources` -- both inputs to published scores.
+
+    Two analysts finding the same sentence on two different publishers is the
+    best corroboration this pipeline produces, and first-wins published it as
+    `source_diversity_score` 0.0, "all one site". A claim one analyst found
+    three contradicting sources for counted as uncontested, because the clean
+    copy arrived first.
+    """
+    from agents.schemas import AnalystAgentOutput
+
+    text = "AI assistants changed developer throughput"
+    first = Claim(
+        text=text,
+        source_urls=["https://one.example/a"],
+        confidence=ConfidenceLevel.MEDIUM,
+        supporting_sources=1,
+    )
+    second = Claim(
+        text=text,
+        source_urls=["https://two.example/b"],
+        confidence=ConfidenceLevel.MEDIUM,
+        supporting_sources=2,
+        contradicting_sources=3,
+    )
+
+    state = ResearchState(query="Does this question look long enough?")
+    state.analyst_outputs = [
+        AnalystAgentOutput(
+            sub_question="q1",
+            key_claims=[first],
+            contradictions_found=0,
+            avg_confidence=0.5,
+        ),
+        AnalystAgentOutput(
+            sub_question="q2",
+            key_claims=[second],
+            contradictions_found=3,
+            avg_confidence=0.5,
+        ),
+    ]
+
+    from agents.critic_agent import contradiction_rate, source_diversity
+
+    kept = state.collected_claims()
+    assert len(kept) == 1, "same text is still one claim"
+    assert kept[0].source_urls == ["https://one.example/a", "https://two.example/b"]
+    assert kept[0].contradicting_sources == 3, "the contested copy must not vanish"
+    assert kept[0].supporting_sources == 2, "max, not the first-seen value"
+
+    assert source_diversity(kept) == pytest.approx(1.0), (
+        "two publishers corroborating one claim is not one publisher"
+    )
+    assert contradiction_rate(kept) == pytest.approx(1.0), "that claim IS contested"
+
+    # A getter that edits the state it reads is a trap for the second caller.
+    assert state.collected_claims()[0].source_urls == kept[0].source_urls
+    assert state.analyst_outputs[0].key_claims[0].source_urls == [
+        "https://one.example/a"
+    ]
+
+
 def test_the_product_and_the_eval_harness_agree_on_diversity():
     """
     eval_sop/score.py grades the product's diversity against
@@ -514,6 +560,40 @@ def test_the_product_and_the_eval_harness_agree_on_diversity():
         assert source_diversity(claims) == pytest.approx(harness["entropy_norm"]), (
             f"product and harness disagree on {[c.source_urls for c in claims]}"
         )
+
+
+def test_the_published_schema_version_moves_when_a_score_changes_source():
+    """
+    `QualityReport.schema_version` is the only thing on the wire that tells a
+    consumer whether these scores were counted or guessed -- an opinion and a
+    measurement are both just a float. The commit that made three of them
+    counted left this at "1.0", and the hosted page, which replays a recording
+    from the older era, spent a day telling every visitor that four
+    self-reported numbers had been counted in code.
+
+    Pinned from both ends on purpose. The version alone cannot notice a
+    semantic change, and the marker alone cannot notice a stale version, so
+    this asserts the pair: 2.0 means the model's own four answers are still
+    carried beside the counted ones. Reverting either half fails here.
+    """
+    from agents.schemas import CriticAgentOutput, QualityReport
+
+    assert QualityReport.model_fields["schema_version"].default == "2.0"
+
+    # The marker of the 2.0 era: the model's answers kept beside the counts.
+    for field in (
+        "model_reported_overall_quality_score",
+        "model_reported_source_diversity_score",
+        "model_reported_contradiction_rate",
+        "model_reported_needs_more_research",
+    ):
+        assert field in CriticAgentOutput.model_fields, (
+            f"{field} is gone, so the scores are self-reported again -- "
+            "schema_version must go back below 2.0 or the UI will over-claim"
+        )
+
+    # Coverage has no twin, because it never stopped being the model's.
+    assert "model_reported_coverage_score" not in CriticAgentOutput.model_fields
 
 
 def test_overall_quality_is_the_average_the_prompt_promises():
@@ -573,7 +653,11 @@ def test_the_prompt_still_states_the_rule_the_code_applies():
 
 
 def _run_critic_with(
-    monkeypatch, model_scores: dict, claims: list[Claim], max_rounds: int = 2
+    monkeypatch,
+    model_scores: dict,
+    claims: list[Claim],
+    max_rounds: int = 2,
+    current_round: int = 0,
 ):
     """Drive the real Critic node with a stubbed model and fixed claims."""
     import asyncio
@@ -592,6 +676,7 @@ def _run_critic_with(
     state = ResearchState(
         query="Does this question look long enough?", max_rounds=max_rounds
     )
+    state.current_round = current_round
     state.analyst_outputs = [
         AnalystAgentOutput(
             sub_question="sq",
@@ -684,6 +769,67 @@ def test_a_dead_critic_still_counts_what_needs_no_critic(monkeypatch):
     assert state.converged is False
     # The placeholder must announce itself rather than pass as a measurement.
     assert "placeholder" in out.critic_notes
+
+
+# ---------------------------------------------------------------------------
+# converged: a fact about the research, not about the round budget
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("one_host", "current_round", "max_rounds", "expected_converged"),
+    [
+        (False, 0, 3, True),  # bar met, rounds to spare
+        (False, 2, 3, True),  # bar met on the last round
+        (True, 0, 3, False),  # bar UNMET with a round left and nothing flagged
+        (True, 2, 3, False),  # bar unmet, no round left
+    ],
+)
+def test_converged_reports_whether_the_counted_bar_was_met(
+    monkeypatch, one_host, current_round, max_rounds, expected_converged
+):
+    """
+    The value the Writer publishes as QualityReport.converged. It was once set
+    to True unconditionally in the Fact-Checker; then it carried a `rounds_left`
+    term, which made the third case below read True -- a run that failed its own
+    counted bar on round 1, had nothing flagged to re-research, and went
+    straight to the Writer announcing that it converged.
+
+    This test used to re-implement the formula in its own body and assert
+    against its own arithmetic. It imported nothing, so it could not fail on any
+    change to critic_agent.py, and its pinned cases included the bug. It now
+    drives the real Critic node: the model is told to be satisfied in every
+    case, so only the counted bar can move the answer.
+    """
+    # Diversity is counted from the claims, so the hosts decide the bar.
+    urls = (
+        [f"https://one.example/{i}" for i in range(4)]
+        if one_host
+        else [f"https://s{i}.example/x" for i in range(4)]
+    )
+    claims = [_claim(f"c{i}", [u]) for i, u in enumerate(urls)]
+
+    state = _run_critic_with(
+        monkeypatch,
+        {
+            "flagged_claims": [],
+            "overall_quality_score": 0.95,
+            "coverage_score": 0.80,
+            "source_diversity_score": 0.90,
+            "contradiction_rate": 0.0,
+            "needs_more_research": False,
+            "critic_notes": "satisfied",
+        },
+        claims,
+        max_rounds=max_rounds,
+        current_round=current_round,
+    )
+
+    assert state.critic_output is not None
+    bar_met = not needs_more_research(
+        state.critic_output.coverage_score,
+        state.critic_output.overall_quality_score,
+    )
+    assert bar_met is expected_converged, "test setup no longer moves the bar"
+    assert state.converged is expected_converged
 
 
 def test_convergence_follows_the_counted_rule_not_the_models_word(monkeypatch):
