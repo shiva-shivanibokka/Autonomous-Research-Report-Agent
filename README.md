@@ -223,7 +223,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             116 tests (98 unit + 18 integration); no network, no database, no API keys
+tests/             119 tests (101 unit + 18 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -293,13 +293,13 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest tests               # both (116 tests)
+pytest tests               # both (119 tests)
 pytest eval_sop/tests      # the evaluation harness — a SEPARATE 102 tests
 ```
 
-So the project has **218 tests in two independent suites**: 116 in `tests/` and
+So the project has **221 tests in two independent suites**: 119 in `tests/` and
 102 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 218 — there is no `testpaths` setting to stop it.
+collects **both** suites, all 221 — there is no `testpaths` setting to stop it.
 An earlier version of this line said bare `pytest` gave 87, which was never the
 count of anything here; the sentence then "corrected" itself by claiming 87 was
 what `pytest tests` gives, which was wrong too. Both numbers are now collected

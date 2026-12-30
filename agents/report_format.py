@@ -35,7 +35,16 @@ def _as_mapping(value: object) -> dict:
 
 
 def _as_records(value: object) -> list[dict]:
-    """A model-supplied list of objects (competitors, related works)."""
+    """
+    A model-supplied list of objects (competitors, related works).
+
+    A lone dict becomes a one-item list rather than being dropped: discarding it
+    would contradict `_as_mapping` above, which presents a wrong-shaped value
+    instead of losing it, and a model that returns one object where a list was
+    asked for is the commonest shape error of the two.
+    """
+    if isinstance(value, dict):
+        return [value]
     if not isinstance(value, (list, tuple)):
         return []
     return [
@@ -145,7 +154,11 @@ def render_report_markdown(report: dict, mode: str) -> str:
         lines.append(f"\n## Limitations\n{report.get('limitations', '')}")
 
     # Contradiction map — shared across modes
-    contradictions = report.get("contradictions", [])
+    # Guarded like the rest. The Writer builds these from typed models, so a
+    # bad shape is unreachable today -- but "unreachable" is a property of the
+    # current caller, not of this function, and this is the only renderer the
+    # API has.
+    contradictions = _as_records(report.get("contradictions"))
     if contradictions:
         lines.append("\n## Contradiction Map")
         for c in contradictions:
@@ -160,7 +173,7 @@ def render_report_markdown(report: dict, mode: str) -> str:
     # Markdown folds consecutive non-blank lines into a single paragraph — so all
     # 30 citations rendered as one unreadable run-on block. A list marker makes
     # each its own item, which is what the source lines already implied.
-    citations = report.get("citations", [])
+    citations = _as_records(report.get("citations"))
     if citations:
         lines.append(f"\n## Citations ({len(citations)} sources)\n")
         for c in citations[:30]:

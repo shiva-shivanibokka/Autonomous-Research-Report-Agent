@@ -517,9 +517,13 @@ Cite sources using their URLs. Be factual and precise."""
             state.errors.append(
                 f"Report did not match the {mode.value} schema: {', '.join(missing)}"
             )
+            # Worded for both causes. On the ordinary path the model did omit
+            # these; on the salvage path above, the fallback did -- it fills
+            # only the fields its mode renders, so saying "the model omitted
+            # them" there blamed the model for this file's own choice.
             report_dict["limitations"] = (
                 str(report_dict.get("limitations", "")).rstrip()
-                + f"\n\nIncomplete sections (model omitted them): {', '.join(missing)}."
+                + f"\n\nSections not present in this report: {', '.join(missing)}."
             ).strip()
 
     state.final_report = report_dict

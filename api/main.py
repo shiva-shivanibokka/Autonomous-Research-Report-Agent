@@ -392,11 +392,19 @@ async def list_reports(
 # a validation echo costs a reader nothing and under-redacting costs a key.
 _SECRET_NAME_PARTS = ("key", "token", "secret", "password", "authorization", "cred")
 
+# Names that match a part above but hold nothing sensitive. Redacting these
+# costs the caller real information -- `token_budget` has bounds they need to
+# see what they sent against -- so they are named rather than guessed at.
+_NOT_SECRET_NAMES = frozenset({"token_budget"})
+
 
 def _looks_secret(name: object) -> bool:
-    return isinstance(name, str) and any(
-        part in name.casefold() for part in _SECRET_NAME_PARTS
-    )
+    if not isinstance(name, str):
+        return False
+    folded = name.casefold()
+    if folded in _NOT_SECRET_NAMES:
+        return False
+    return any(part in folded for part in _SECRET_NAME_PARTS)
 
 
 def _scrub(value: object) -> object:
@@ -431,15 +439,22 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         e = dict(err)
         loc = e.get("loc") or ()
         if "input" in e:
-            # A scalar input is the field's own value: redact it when the field
-            # itself is the secret one. A dict/list input is scrubbed per key.
-            e["input"] = (
-                "[redacted]"
-                if loc
-                and _looks_secret(loc[-1])
-                and not isinstance(e["input"], (dict, list))
-                else _scrub(e["input"])
-            )
+            if loc and _looks_secret(loc[-1]):
+                # The failing field IS the secret one, so redact whatever shape
+                # it arrived in. The first version of this excluded dicts and
+                # lists and fell through to the per-key scrub, which only looks
+                # at INNER names -- so `{"api_key": ["sk-ant-..."]}`, the shape
+                # any form-to-JSON layer that array-wraps scalars produces, came
+                # straight back with the key intact. Pydantic rejects it as
+                # `string_type` and the whole value is echoed as the input.
+                e["input"] = "[redacted]"
+            elif tuple(loc) == ("body",) and not isinstance(e["input"], (dict, list)):
+                # The body was not an object at all, so no field name describes
+                # what is inside it. A caller posting `"api_key=sk-ant-..."` as a
+                # bare JSON string had it returned verbatim.
+                e["input"] = "[redacted]"
+            else:
+                e["input"] = _scrub(e["input"])
         e.pop("ctx", None)  # may carry the raw value inside an exception repr
         errors.append(e)
 

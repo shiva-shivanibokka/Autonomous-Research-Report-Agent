@@ -210,19 +210,32 @@ def test_unparseable_writer_output_survives_in_every_report_mode(monkeypatch, mo
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "owning_mode", "must_appear"),
     [
-        ("detailed_sections", ["Section A", "Section B"]),
-        ("detailed_sections", "a bare string"),
-        ("key_findings", "a bare string"),
-        ("competitors", ["NameOnly"]),
-        ("market_sizing", ["not", "a", "mapping"]),
-        ("related_works", ["NameOnly"]),
-        ("research_gaps", {"gap": "described as a mapping"}),
+        ("detailed_sections", ["Section A", "Section B"], "general", "Section A"),
+        ("detailed_sections", "a bare string", "general", "a bare string"),
+        ("key_findings", "a bare string", "general", "a bare string"),
+        ("competitors", ["NameOnly"], "competitive_intelligence", "NameOnly"),
+        (
+            "market_sizing",
+            ["not", "a", "mapping"],
+            "investment_thesis",
+            "mapping",
+        ),
+        ("related_works", ["NameOnly"], "academic_literature_review", "NameOnly"),
+        (
+            "research_gaps",
+            {"gap": "described as a mapping"},
+            "academic_literature_review",
+            "described as a mapping",
+        ),
+        ("competitors", {"name": "LoneDict"}, "competitive_intelligence", "LoneDict"),
+        ("citations", "not a list", "general", None),
+        ("contradictions", "not a list", "general", None),
     ],
 )
 def test_a_wrong_typed_field_degrades_instead_of_breaking_every_later_read(
-    field, value
+    field, value, owning_mode, must_appear
 ):
     """
     `writer_agent` validates the report against its mode schema NON-FATALLY --
@@ -232,7 +245,11 @@ def test_a_wrong_typed_field_degrades_instead_of_breaking_every_later_read(
     every later read of that report into a 500, for ever, on a job recorded as
     completed. One malformed model reply, and the report was unreachable.
 
-    Degrading is the contract: the content still has to appear somewhere.
+    Two things are asserted, because the first version of this test asserted
+    only that nothing raised -- which would have passed with every helper
+    returning empty. The content has to SURVIVE, in the mode that renders that
+    field; `citations` and `contradictions` are built by the Writer from typed
+    models, so for those "did not raise" is the whole contract.
     """
     from agents.report_format import render_report_markdown
 
@@ -244,3 +261,7 @@ def test_a_wrong_typed_field_degrades_instead_of_breaking_every_later_read(
     ):
         markdown = render_report_markdown({"title": "T", field: value}, mode=mode)
         assert markdown.startswith("# T")
+        if mode == owning_mode and must_appear is not None:
+            assert must_appear in markdown, (
+                f"{mode} renders {field}, so its content must not vanish"
+            )

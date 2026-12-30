@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 116 tests. `eval_sop/tests/` — 102 more.
+- `tests/` — 119 tests. `eval_sop/tests/` — 102 more.
 
 ## The one rule that must never break
 
@@ -141,9 +141,9 @@ in exec form; `python3` does not.
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
-pytest tests               # 116 — the product
+pytest tests               # 119 — the product
 pytest eval_sop/tests      # 102 — the harness
-pytest                     # both, 218; there is no testpaths setting
+pytest                     # both, 221; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs

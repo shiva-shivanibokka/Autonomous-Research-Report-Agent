@@ -241,19 +241,28 @@ def test_fallback_can_be_enabled_deliberately(monkeypatch):
     main = importlib.reload(main)
     monkeypatch.setattr(main, "MAX_INLINE_JOBS", 0)  # refuse to actually run it
 
-    with TestClient(main.app) as c:
-        assert c.get("/health").json()["server_key_fallback"] is True
-        resp = c.post(
-            "/report/generate",
-            json={
-                "query": "What are the key trends in artificial intelligence in 2026?",
-                "report_mode": "general",
-            },
-        )
-        # Past the key check; stopped by the capacity guard instead of a 400.
-        assert resp.status_code == 503
-
-    importlib.reload(main)
+    try:
+        with TestClient(main.app) as c:
+            assert c.get("/health").json()["server_key_fallback"] is True
+            resp = c.post(
+                "/report/generate",
+                json={
+                    "query": "What are the key trends in artificial intelligence in 2026?",
+                    "report_mode": "general",
+                },
+            )
+            # Past the key check; stopped by the capacity guard instead of a 400.
+            assert resp.status_code == 503
+    finally:
+        # Put the module back with the flag OFF, and do it even if an assertion
+        # above fails. `api.main` reads ALLOW_SERVER_KEY_FALLBACK at import, and
+        # monkeypatch does not undo the env var until this function has already
+        # returned -- so reloading here without clearing it first reloaded the
+        # module with the fallback still ENABLED, and leaked that to every later
+        # test. `test_request_without_a_key_is_refused_by_default` then saw 200
+        # where it expects 400, but only when it ran after this one.
+        monkeypatch.delenv("ALLOW_SERVER_KEY_FALLBACK", raising=False)
+        importlib.reload(main)
 
 
 # ---------------------------------------------------------------------------
@@ -281,13 +290,39 @@ def test_a_validation_error_does_not_echo_the_callers_api_key(client):
     # Still usable as an error: it names the field that was actually missing.
     assert any(e["loc"] == ["body", "query"] for e in r.json()["detail"])
 
-    # And when the key itself is what failed validation, the value stays out too.
-    r2 = client.post(
+    # And when the key itself is what failed validation, the value stays out too
+    # -- in EVERY shape it can fail in. The first version of this handler
+    # redacted by field name only for scalars and fell through to a per-key
+    # scrub for containers, which looks at inner names: `{"api_key": ["sk-..."]}`
+    # -- what any form-to-JSON layer that array-wraps scalars sends -- came back
+    # with the key intact. This test passed anyway, because it only tried a
+    # scalar. That is why each shape is listed.
+    query = "a question long enough to pass validation"
+    shapes = [
+        {"query": query, "api_key": {"v": secret}},
+        {"query": query, "api_key": {"v": secret}},
+        {"query": query, "api_key": [secret]},
+        {"query": query, "api_key": [[{"deep": secret}]]},
+        {"query": query, "api_key": "x" * 500},
+        {"api_key": secret, "report_mode": "general"},
+        [{"api_key": secret}],
+    ]
+    for body in shapes:
+        resp = client.post("/report/generate", json=body)
+        assert secret not in resp.text, f"key echoed for body shape {body!r}"
+        assert "x" * 500 not in resp.text
+
+    # A body that is not an object at all: no field name describes its contents,
+    # so it cannot be scrubbed by name and must be withheld entirely.
+    resp = client.post(
         "/report/generate",
-        json={
-            "query": "a question long enough to pass validation",
-            "api_key": "x" * 500,
-        },
+        content=f'"api_key={secret}"',
+        headers={"content-type": "application/json"},
     )
-    assert r2.status_code == 422
-    assert "x" * 500 not in r2.text
+    assert resp.status_code == 422
+    assert secret not in resp.text
+
+    # Over-redaction has a cost, so it is bounded: token_budget merely contains
+    # the word "token" and the caller needs to see what they actually sent.
+    resp = client.post("/report/generate", json={"query": query, "token_budget": 5})
+    assert resp.json()["detail"][0]["input"] == 5
