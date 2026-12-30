@@ -195,15 +195,25 @@ too:
 | condition | abstentions | of those, first-person | marked correct by llama | by gemma |
 |---|---|---|---|---|
 | closed_book | 4 | 4 | 3 | 3 |
-| search1 | 5 | 5 | 3 | 5 |
-| pipeline_r2 | **4** | **0** | **3** | **1** |
+| search1 | 6 | 5 | 4 | 6 |
+| pipeline_r2 | **5** | **0** | **4** | **1** |
 
-llama marks three abstentions correct in *every* condition. So the free credit
-is real and the judges are still invalid as an accuracy metric — the 6-of-9 and
-8-of-9 figures above stand — but it is not concentrated in the baselines, and
-the inference that judge accuracy would specifically *understate* the pipeline
-does not follow from this data. Counting a behaviour by the words used to
-express it measures the phrasing, not the behaviour.
+One rule for all three columns: the answer declines to name an answer, however
+it phrases that. The first draft of this table did not manage that — it counted
+the baselines by first-person phrasing and the pipeline by any phrasing, which
+is the same error the paragraph above is about, committed inside the correction
+to it. Counted consistently, search1 gains "The sources provided do not contain
+sufficient information…" and pipeline_r2 gains "…this question cannot be
+answered as posed".
+
+What survives: the judges credit abstentions in every condition, the pipeline
+abstains about as often as the baselines rather than never, and so the inference
+that judge accuracy specifically *understates* the pipeline does not follow. The
+judges remain invalid as an accuracy metric — the 6-of-9 and 8-of-9 figures above
+are counts of first-person refusals and reproduce exactly. Counting a behaviour
+by the words used to express it measures the phrasing, not the behaviour, and the
+exact counts here move with the wording of the rule; the asymmetry they were
+once used to argue for does not reappear under any of them.
 
 **The judges also disagree on the sign of the main comparison.** For (d) vs (b),
 on the same 12 answer pairs: llama 0.750 → 0.917 (pipeline better), gemma
@@ -238,19 +248,26 @@ before/after records are in `eval_sop/evidence/playwright_degraded/`):
 | questions affected | 8 of 12 | — |
 | extracted claims, total | 104 | **158** |
 | report text, total chars | 139,838 | 145,356 |
-| distinct cited URLs, total | 61 | **92** |
-| of which, questions citing an identical set | — | 4 of 12 |
+| report citations, total | 251 | 251 (identical per question) |
+| distinct URLs cited by claims | 61 | **92** |
 
-An earlier version of this table reported "251 | 251 (identical per question)"
-and argued that citations were unchanged because the Tavily *search* results
-were cached, so both passes cited the same URLs. The saved records do not
-support either half: no quantity in them equals 251, and the cited-URL set is
-identical for only the 4 questions that replayed from the response cache. The
-other 8 each gained URLs and lost none. The claims and character counts in the
-rows above do reproduce from these files exactly, which is why the error went
-unnoticed — the row that was wrong sat between two that were right. The fix's
-real effect is therefore *larger* than this table used to claim: reading more of
-each page produced more claims **and** more distinct sources. The 4 unaffected
+**Two different quantities, and one correction in this file that was itself
+wrong.** The first row is `pipeline.n_citations` — the length of the report's
+own citation list — and it reproduces exactly from these records, 251 in both
+passes and identical for all 12 questions individually. A previous revision of
+this document deleted that row and asserted that "no quantity in them equals
+251". That assertion was false: the author searched the records' *text* and the
+per-claim `source_urls`, never the field the row names, and removed a correct
+measurement from a document whose argument is that unverified figures must not
+be published. The row is restored.
+
+What *was* wrong is the second row's quantity being conflated with the first.
+The report cites the same list either way, because the Tavily *search* results
+were cached — but the URLs the claims themselves cite went 61 → 92 distinct,
+identical for only the 4 questions that replayed from the response cache; the
+other 8 each gained URLs and lost none. So the report's bibliography is
+unchanged while the evidence actually drawn on grew, which makes the fix's
+effect larger than "citations unchanged" suggested. The 4 unaffected
 questions replayed entirely from the response cache
 (`llm_calls_from_cache` 0 → 7, wall time ~45 s → 0.01 s, 0 new Tavily credits),
 which is why re-running (d) cost only $0.3263: it paid solely for the 8
@@ -317,6 +334,12 @@ for a missing judgment, actively wrong. Read `calibration` and
 >   that cited nothing — counted as unsupported — while all 115 cited claims sat
 >   at `null`. It is a statistic over the claims the metric does not apply to.
 > - `calibration.*support*` and `critic_quality_vs_support_rate` inherit both.
+> - `judge_agreement_on_eval_items.support` reads `{"n": 12, "kappa": NaN}`.
+>   That `n` is exactly the 12 uncited claims, both judges defaulted to `False`,
+>   published as a judge-agreement statistic. It is also where the invalid JSON
+>   came from: `cohen_kappa` over two all-`False` arrays has total chance
+>   agreement, so it returned `float("nan")`. The two defects named in this
+>   warning are one root cause surfacing twice.
 >
 > `score.py` no longer produces any of these: a missing judgment now reads
 > `null` rather than defaulting to a verdict (`_missing_all`, `_missing_any`,

@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 119 tests. `eval_sop/tests/` — 125 more.
+- `tests/` — 119 tests. `eval_sop/tests/` — 126 more.
 
 ## The one rule that must never break
 
@@ -163,8 +163,8 @@ in exec form; `python3` does not.
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
 pytest tests               # 119 — the product
-pytest eval_sop/tests      # 125 — the harness
-pytest                     # both, 244; there is no testpaths setting
+pytest eval_sop/tests      # 126 — the harness
+pytest                     # both, 245; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs
@@ -206,13 +206,24 @@ suite needs a network, a database or a key, which is why CI runs both.
    chance). A weak check, not no check; do not quote it as validated.
 4. **`eval_sop.score analyze` rewrites git-tracked evidence.** It overwrites
    `summary.json`, `per_run.json`, `claims_judged.json` and
-   `claims_for_optional_human_review.csv` in place. It very nearly reproduces
-   them — on this machine the only substantive difference across a re-run was a
-   Spearman p-value in its sixteenth significant figure
-   (`0.14255727844861932` against `...926`), the rest being CRLF churn on
-   Windows. So the committed numbers are sound, but **running the analyser
-   dirties the tree**, and a careless `git add -A` afterwards commits
-   line-ending noise over the study's own evidence. Recover with
+   `claims_for_optional_human_review.csv` in place.
+
+   It **no longer reproduces them**, and that is deliberate. Until the
+   "a default is not a measurement" fix above, a re-run differed only in a
+   Spearman p-value's sixteenth significant figure, the rest being CRLF churn
+   on Windows — so the committed numbers could be called sound. They cannot now:
+   re-running turns `all_cited_pages_unfetchable` from 1.0 to null in two
+   conditions, `support_rate_*` from 0.0 to null in two, and
+   `judge_agreement_on_eval_items.support.n` from 12 to 0, and clears the
+   impossible fetch pair from 115 of 127 claim rows. Those changes are the
+   point: the old values were defaults dressed as findings. The committed file
+   keeps them anyway, because on a fresh checkout `eval_sop/cache/` is
+   gitignored and empty, so a re-run would blank the CSV's page excerpts rather
+   than improve anything. `RESULTS.md` §2d names every affected key.
+
+   So: **running the analyser dirties the tree**, a careless `git add -A`
+   afterwards commits line-ending noise over the study's own evidence, and a
+   re-run now also rewrites real figures. Recover with
    `git checkout -- eval_sop/results/`.
 
 Each is documented where a reader meets it. If you fix one, update the README,

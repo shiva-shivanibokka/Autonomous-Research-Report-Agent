@@ -294,12 +294,12 @@ pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
 pytest tests               # both (119 tests)
-pytest eval_sop/tests      # the evaluation harness — a SEPARATE 125 tests
+pytest eval_sop/tests      # the evaluation harness — a SEPARATE 126 tests
 ```
 
-So the project has **244 tests in two independent suites**: 119 in `tests/` and
-125 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 244 — there is no `testpaths` setting to stop it.
+So the project has **245 tests in two independent suites**: 119 in `tests/` and
+126 in `eval_sop/tests`. Note that bare `pytest` from the repository root
+collects **both** suites, all 245 — there is no `testpaths` setting to stop it.
 An earlier version of this line said bare `pytest` gave 87, which was never the
 count of anything here; the sentence then "corrected" itself by claiming 87 was
 what `pytest tests` gives, which was wrong too. Both numbers are now collected

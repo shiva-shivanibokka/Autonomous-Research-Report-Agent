@@ -197,10 +197,19 @@ def analyze():
     correct = defaultdict(dict)  # run -> judge -> bool
     support = defaultdict(lambda: defaultdict(dict))  # run -> claim -> judge -> list
     missing = defaultdict(dict)
-    # Which judges actually produced support records. A judge absent here did
-    # not run, which is a different thing from running and finding no support --
-    # and the difference has to survive into the published figures.
-    judged_support = {j["judge"] for j in judg if j["kind"] == "support"}
+    # Which (judge, run) pairs actually produced support records. A pair absent
+    # here was not judged, which is a different thing from being judged and
+    # found unsupported -- and the difference has to survive into the published
+    # figures.
+    #
+    # Per RUN, not per judge. `support_nli` is resumable by design: it seeds
+    # `done` from the existing file and flushes after every record, so "this
+    # judge has reached some runs but not others" is its normal intermediate
+    # state, not an error. Keyed on the judge alone, the first run judged makes
+    # every LATER run's uncited claims read as a verdict, and `support_rate`
+    # publishes 0.0 for runs the judge never saw -- the same defect, narrowed
+    # from the whole comparison to one run at a time.
+    judged_support = _judged_support(judg)
     for j in judg:
         if j["kind"] == "correct":
             correct[j["run"]][j["judge"]] = bool(j["correct"])
@@ -249,7 +258,7 @@ def analyze():
                 # entirely from the handful of claims that cited nothing, while
                 # every cited claim sat at None.
                 cr[f"supported_{jm}"] = _supported(
-                    vals, urls, judge_ran=jm in judged_support
+                    vals, urls, judge_ran=(jm, k) in judged_support
                 )
                 if cr[f"supported_{jm}"] is not None:
                     sup_by_judge[jm].append(cr[f"supported_{jm}"])
@@ -518,13 +527,29 @@ def export_csv(claim_rows):
                         c.get(f"supported_{S1}"), c.get(f"supported_{S2}"), c.get("confidence"), ""])
 
 
+def _judged_support(judg) -> set[tuple[str, str]]:
+    """
+    The (judge, run) pairs the citation-support phase has actually reached.
+
+    Per RUN, not per judge. `support_nli` is resumable by design -- it seeds
+    `done` from the existing file and flushes after every record -- so "this
+    judge has reached some runs and not others" is its normal intermediate
+    state, not a fault. The first version of this fix keyed on the judge's name
+    alone, which meant the first run judged turned every later run's uncited
+    claims back into verdicts and `support_rate` published 0.0 for runs the
+    judge never saw: the same defect, one run at a time instead of all at once.
+    """
+    return {(j["judge"], j["run"]) for j in judg if j["kind"] == "support"}
+
+
 def _supported(vals, urls, *, judge_ran: bool) -> bool | None:
     """
     Whether a cited claim is supported by at least one of its cited pages.
 
     None means unmeasured, and there are two ways to be unmeasured: this judge
-    never ran at all, or it ran but has not reached this claim. Only an UNCITED
-    claim is a real False, and only once the judge has run -- otherwise
+    has not reached this RUN, or it has but not this claim. Only an UNCITED
+    claim is a real False, and only once the judge has reached the run that
+    claim belongs to -- otherwise
     `support_rate` becomes a mean over exactly the claims the metric does not
     apply to, which is how `0.0` came to be published for two conditions off 12
     uncited claims while all 115 cited ones sat at None.

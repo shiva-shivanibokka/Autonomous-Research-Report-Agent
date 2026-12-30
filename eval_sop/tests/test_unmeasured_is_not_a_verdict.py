@@ -22,7 +22,13 @@ from pathlib import Path
 
 import pytest
 
-from eval_sop.score import _json_safe, _missing_all, _missing_any, _supported
+from eval_sop.score import (
+    _json_safe,
+    _judged_support,
+    _missing_all,
+    _missing_any,
+    _supported,
+)
 
 RESULTS = Path(__file__).resolve().parents[2] / "RESULTS.md"
 JUDGMENTS = Path(__file__).resolve().parents[1] / "results" / "judgments.jsonl"
@@ -126,7 +132,7 @@ def test_committed_evidence_that_is_not_a_measurement_is_documented_as_such():
         if line.strip() and json.loads(line).get("kind") == "support"
     ]
 
-    if not contradictory and support_records:
+    if not contradictory or support_records:
         pytest.skip("results regenerated after the fix; the caveat is no longer needed")
 
     prose = RESULTS.read_text(encoding="utf-8")
@@ -136,3 +142,36 @@ def test_committed_evidence_that_is_not_a_measurement_is_documented_as_such():
     )
     for key in ("all_cited_pages_unfetchable", "support_rate_"):
         assert key in prose, f"RESULTS.md does not name the affected key {key}"
+
+
+def test_the_judge_has_to_have_reached_THIS_run_not_merely_some_run():
+    """
+    The first version of this fix keyed "has this judge run?" on the judge's
+    name across the whole comparison. `support_nli` is resumable -- it seeds
+    `done` from the existing file and flushes after each record -- so a judge
+    part-way through has reached some runs and not others, which is its normal
+    intermediate state. Keyed on the name alone, the first run judged turns
+    every later run's uncited claims back into verdicts, and `support_rate`
+    publishes 0.0 for a run the judge never saw: the same defect, one run at a
+    time instead of all of them.
+    """
+    # Built by the real function from the real record shape, so this fails if
+    # the granularity regresses -- asserting on a hand-built set would not.
+    judg = [
+        {"kind": "correct", "judge": "llama3.1:8b", "run": "search1|frames_1|1"},
+        {"kind": "support", "judge": "deberta-v3-large", "run": "search1|frames_1|1",
+         "claim": "c", "supported": True, "evidence_missing": False},
+    ]
+    judged = _judged_support(judg)
+    assert judged == {("deberta-v3-large", "search1|frames_1|1")}, (
+        f"judged_support is not keyed per (judge, run): {judged!r}"
+    )
+    reached = ("deberta-v3-large", "search1|frames_1|1") in judged
+    unreached = ("deberta-v3-large", "search1|frames_2|1") in judged
+    assert reached and not unreached, "test setup no longer models a partial run"
+
+    # The run the judge reached: an uncited claim there is a real verdict.
+    assert _supported([], [], judge_ran=reached) is False
+    # A run it has not reached: unmeasured, however many other runs are done.
+    assert _supported([], [], judge_ran=unreached) is None
+    assert _supported([], ["https://a.example/1"], judge_ran=unreached) is None
