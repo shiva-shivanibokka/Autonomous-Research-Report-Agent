@@ -20,6 +20,17 @@ x-common-env: &common-env
   LOG_LEVEL: INFO
   # Use the dedicated Celery worker in Compose (Cloud Run defaults to inline).
   JOB_BACKEND: celery
+  # Knobs .env.example documents. They were absent here, so setting any of them
+  # in .env reached neither container and the setting looked ignored. That was
+  # harmless for the fallback flag while only the API read it -- the API refused
+  # a keyless request either way -- but the worker now refuses one too, so
+  # without this line the opt-in .env.example invites cannot be taken in the
+  # project's own stack. Left unset in the shell, each resolves to empty, which
+  # is the documented default for all four.
+  ALLOW_SERVER_KEY_FALLBACK: ${ALLOW_SERVER_KEY_FALLBACK:-}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+  MAX_INLINE_JOBS: ${MAX_INLINE_JOBS:-}
+  TAVILY_SEARCH_DEPTH: ${TAVILY_SEARCH_DEPTH:-}
 
 services:
 

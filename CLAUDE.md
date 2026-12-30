@@ -19,7 +19,7 @@ codebase is organised around.
   with `tests/`.** It grades the product; it is not part of it.
 - `frontend/public/demo/run.json` — a real recorded run, replayed by the hosted
   page. There is no backend deployed.
-- `tests/` — 122 tests. `eval_sop/tests/` — 126 more.
+- `tests/` — 150 tests. `eval_sop/tests/` — 138 more.
 
 ## The one rule that must never break
 
@@ -185,9 +185,9 @@ in exec form; `python3` does not.
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt   # pytest is in the dev file
 
-pytest tests               # 122 — the product
-pytest eval_sop/tests      # 126 — the harness
-pytest                     # both, 248; there is no testpaths setting
+pytest tests               # 150 — the product
+pytest eval_sop/tests      # 138 — the harness
+pytest                     # both, 288; there is no testpaths setting
 ruff check . && ruff format --check .
 
 uvicorn api.main:app --reload        # http://localhost:8000/docs
@@ -208,49 +208,100 @@ There is no virtualenv here. This runs on the system Anaconda interpreter
 LLM key is supplied per request by the UI and is never stored. Neither test
 suite needs a network, a database or a key, which is why CI runs both.
 
-## Four known defects. Do not quietly fix them
+## Known defects
 
-1. **The citation list is truncated to 30 while the inline citations are not
-   drawn from it** (`writer_agent.py:254` renders, `:460` stores). In the
-   recorded run, 13 of the 17 inline-cited URLs are absent from the list. The
-   root cause is not the truncation: the Writer is handed two different `[N]`
-   numbering schemes — the citation list and the claims context — and raw URLs
-   in the second. Fixing it means reconciling those, not raising the cap.
-2. **The spend guard is HTTP-only.** `api/worker.py:65` takes `api_key` with no
-   budget check of its own and passes it into the pipeline at `:97`. Anything
-   that can enqueue directly bypasses the rate and budget checks. Acceptable
-   for a single operator, not for a shared deployment. Recorded in `RESULTS.md`
-   as accepted-not-fixed.
-3. **`coverage_score` is only weakly validated.** It is the model's judgement —
-   in the prompt's words, what fraction of the sub-questions are well-answered.
-   `eval_sop` compares it against a structural floor — did each sub-question get
-   at least one claim — which is a different quantity, and against independent
-   correctness labels (AUROC 0.64 and 0.80, n=12, both intervals spanning
-   chance). A weak check, not no check; do not quote it as validated.
-4. **`eval_sop.score analyze` rewrites git-tracked evidence.** It overwrites
-   `summary.json`, `per_run.json`, `claims_judged.json` and
-   `claims_for_optional_human_review.csv` in place.
+Three of the four recorded here were fixed on 2026-12-29, along with a fifth
+found while fixing them. Each fix is described where a reader meets it; this is
+the index. If you fix the remaining one, update the README, `RESULTS.md` and this
+file in the same commit.
 
-   It **no longer reproduces them**, and that is deliberate. Until the
-   "a default is not a measurement" fix above, a re-run differed only in a
-   Spearman p-value's sixteenth significant figure, the rest being CRLF churn
-   on Windows — so the committed numbers could be called sound. They cannot now:
-   re-running turns `all_cited_pages_unfetchable` from 1.0 to null in two
-   conditions, `support_rate_*` from 0.0 to null in two, and
+### Fixed
+
+1. **The citation list was truncated to 30 while the inline citations were not
+   drawn from it.** In the recorded run, 13 of 17 inline-cited URLs are absent
+   from the list, so a reader could not check them. The root cause was never the
+   truncation: the Writer was handed two `[N]` numbering schemes in one prompt --
+   `_build_claims_context` numbered claims `[1]`, `[2]` and listed their raw
+   URLs, while the citation list numbered URLs `[1]`, `[2]` independently -- and
+   was then told to "cite sources using their URLs", so it copied URLs out of
+   the claims. Reconciled, not re-capped: claims are now labelled `Claim N` and
+   carry citation numbers instead of URLs, `[N]` means a citation and nothing
+   else, and `_citations_for_the_report` puts every source an approved claim
+   relies on at the front of the list and renumbers from 1. The cap only ever
+   drops sources nothing referenced, and yields entirely if the claims cite more
+   than 30. A URL that matches no retrieved source at all is shown to the
+   Writer on a labelled, uncitable line rather than dropped: `Claim.source_urls`
+   is model output, so the first version of this fix silently discarded anything
+   that was not a byte-exact key of `state.all_sources` -- which meant a claim
+   resting on an invented URL arrived looking unsourced, under a prompt that
+   also forbids writing URLs inline. Cosmetic variation (trailing slash, host
+   case, `#fragment`) is matched rather than lost, via `_match_key`.
+   `tests/unit/test_citations_resolve.py`.
+
+   The recorded run's report still shows the old behaviour: it was written by
+   the old prompt and is kept as evidence, not regenerated.
+
+2. **The spend guard was HTTP-only.** `api/worker.py` took `token_budget`,
+   `max_rounds` and `api_key` as plain arguments and passed them into the
+   pipeline unchecked, so anything that could enqueue a task set its own budget.
+   The worker now validates through `ReportRequest` -- the same declaration the
+   HTTP caller is held to, not a copy of the numbers, so the two entry points
+   cannot drift. A keyless job is refused too, by the same question
+   `api/main.py` asks -- the `ALLOW_SERVER_KEY_FALLBACK` rule moved to
+   `config/spend.py` so neither entry point parses the environment variable
+   itself. The per-IP rate limit is still HTTP-only and honestly so: a queue
+   consumer has no caller IP to count.
+   `tests/unit/test_worker_enforces_the_budget.py`.
+
+3. **`eval_sop.score analyze` destroyed evidence when asked for help.** The
+   dispatch was `if argv[0] == "judge" ... elif "support" ... else: analyze()`,
+   so every argv that was not one of two exact words fell through to the single
+   branch that rewrites git-tracked results -- a typo, `--canary` alone, and
+   `--help` most of all. With no arguments it raised IndexError on `argv[0]`
+   first. The dispatch is now explicit, unknown options are refused with exit 2,
+   and `--help` prints usage that says analyze overwrites tracked files.
+   `eval_sop/tests/test_cli_cannot_destroy_evidence.py` proves it with
+   `analyze` stubbed -- a test that a destructive path is closed must not take
+   the path to find out.
+
+   Running `analyze` deliberately still rewrites `eval_sop/results/`, and it no
+   longer reproduces the committed numbers: the "a default is not a measurement"
+   fix turns `all_cited_pages_unfetchable` from 1.0 to null in two conditions,
+   `support_rate_*` from 0.0 to null in two, and
    `judge_agreement_on_eval_items.support.n` from 12 to 0, and clears the
    impossible fetch pair from 115 of 127 claim rows. Those changes are the
-   point: the old values were defaults dressed as findings. The committed file
-   keeps them anyway, because on a fresh checkout `eval_sop/cache/` is
-   gitignored and empty, so a re-run would blank the CSV's page excerpts rather
-   than improve anything. `RESULTS.md` §2d names every affected key.
+   point. The committed file keeps the old values because on a fresh checkout
+   `eval_sop/cache/` is gitignored and empty, so a re-run would blank the CSV's
+   page excerpts rather than improve anything. `RESULTS.md` §2d names every
+   affected key. Recover with `git checkout -- eval_sop/results/`.
 
-   So: **running the analyser dirties the tree**, a careless `git add -A`
-   afterwards commits line-ending noise over the study's own evidence, and a
-   re-run now also rewrites real figures. Recover with
-   `git checkout -- eval_sop/results/`.
+4. **The quality report invented four scores when the Critic was absent.**
+   Found while fixing 1. `coverage_score`, `source_diversity_score`,
+   `contradiction_rate` and `overall_quality_score` each fell back to a literal
+   -- 0.5, 0.5, 0.0, 0.5 -- published in the same fields, under the same
+   `schema_version`, as scores the Critic had produced. A reader cannot tell
+   them apart, and `contradiction_rate: 0.0` reads as "no contradictions were
+   found" when it means "nothing looked". The branch is unreachable today, since
+   the graph runs `critic_review` before the writer on its one incoming edge,
+   and that is precisely why it survived. It now raises with a message naming
+   the cause instead of shipping a fabricated score.
 
-Each is documented where a reader meets it. If you fix one, update the README,
-`RESULTS.md` and this file in the same commit.
+### Not fixed, and not a bug to fix quietly
+
+5. **`coverage_score` is only weakly validated.** It is the model's judgement --
+   in the prompt's words, what fraction of the sub-questions are well-answered.
+   `eval_sop` compares it against a structural floor (did each sub-question get
+   at least one claim), which is a *different quantity*, and against independent
+   correctness labels (AUROC 0.64 and 0.80, n=12, both intervals spanning
+   chance). A weak check, not no check; do not quote it as validated.
+
+   This one is not a defect in the code and has no fix to apply. Making the
+   number stronger needs either more labelled data, or a decision to publish a
+   second, counted coverage figure beside the judgement -- `structural_coverage`
+   already exists in `eval_sop/quality_metrics.py` and `ResearchState` carries
+   the sub-questions, so it is a few lines plus a schema bump. That is a change
+   to what the product publishes, not a repair, so it is a decision to take
+   deliberately rather than something to slip into a cleanup.
 
 ## Git
 

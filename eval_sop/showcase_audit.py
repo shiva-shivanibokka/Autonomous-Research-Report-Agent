@@ -10,7 +10,8 @@ What is measured, all from the recorded data, none of it from the Critic:
 * citation-level support: every report sentence that carries an inline
   "(https://...)" citation is checked against the page at that URL, fetched
   now with the pipeline's own scraper (same 8,000-char cleaning cap);
-* domain diversity of the listed citations (30; the Writer truncates the list)
+* domain diversity of the listed citations (the Writer caps the list at 30,
+  but never below the number of sources the approved claims actually cite)
   and of the inline citations;
 * internal consistency of the reported quality block (contradiction_rate vs
   the contested count, flagged vs fact-checked).
@@ -128,7 +129,9 @@ def analyze():
     out["diversity"] = {
         "critic_self_reported_source_diversity": q["source_diversity_score"],
         "sources_consulted_per_quality_block": q["total_sources_consulted"],
-        "listed_citations_in_report": len(cites),  # writer_agent.py caps the list at 30
+        # Capped at 30 in writer_agent.CITATION_LIST_CAP, except that the cap
+        # yields rather than drop a source an approved claim relies on.
+        "listed_citations_in_report": len(cites),
         "listed_unique_domains": len(set(doms)),
         "listed_unique_domain_ratio": len(set(doms)) / len(cites),
         "listed_top_domains": Counter(doms).most_common(5),

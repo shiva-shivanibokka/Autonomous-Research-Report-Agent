@@ -71,6 +71,29 @@ REPORT_SCHEMA_BY_MODE = {
 }
 
 
+# How many citations the report lists. Referenced sources are never dropped to
+# meet it; see _citations_for_the_report.
+CITATION_LIST_CAP = 30
+
+
+def _match_key(url: str) -> str:
+    """
+    How a claim's URL is matched against a retrieved source.
+
+    `Claim.source_urls` is model output -- `analyst_agent.py` takes whatever the
+    Analyst emitted -- so it reaches us with the cosmetic variation any model
+    produces: a trailing slash, a mixed-case host, a `#section` fragment. Those
+    name the same page, and matching them byte-for-byte meant a claim whose URL
+    differed by one character was treated as citing a source nobody retrieved.
+    """
+    try:
+        parts = urlparse(url.strip())
+    except ValueError:
+        return url.strip().casefold()
+    path = parts.path.rstrip("/") or "/"
+    return f"{parts.scheme.casefold()}://{parts.netloc.casefold()}{path}{('?' + parts.query) if parts.query else ''}"
+
+
 def _build_citations(state: ResearchState) -> list[Citation]:
     """Collect all unique URLs across every research round and number them."""
     seen: dict[str, Citation] = {}
@@ -127,6 +150,26 @@ def _build_quality_report(
     )
 
     critic = state.critic_output
+    if critic is None:
+        # Refuse rather than invent. Every one of the four scores below used to
+        # fall back to a literal -- 0.5, 0.5, 0.0, 0.5 -- which the report then
+        # published in the same fields, with the same schema_version, as scores
+        # the Critic had actually produced. A reader cannot tell the two apart,
+        # and `contradiction_rate: 0.0` in particular reads as "no contradictions
+        # were found" when it means "nothing looked".
+        #
+        # The branch is unreachable today: the graph runs critic_review between
+        # parallel_analysis and the writer on every path. That is exactly why it
+        # was safe to leave wrong, and why it is worth making loud -- if someone
+        # later adds a path that skips the Critic, a quiet 0.5 would ship a
+        # fabricated quality score to whoever reads the report, while this stops
+        # the job with a message naming the cause.
+        raise RuntimeError(
+            "The Writer was reached with no Critic output, so there are no "
+            "quality scores to publish. The graph is expected to run "
+            "critic_review before the writer on every path; check build_graph()."
+        )
+
     verified_count = sum(
         1 for r in state.fact_check_results if r.verdict == ClaimVerdict.VERIFIED
     )
@@ -151,15 +194,15 @@ def _build_quality_report(
             convergence_note += f" {inconclusive} claim(s) remain inconclusive."
 
     return QualityReport(
-        coverage_score=critic.coverage_score if critic else 0.5,
-        source_diversity_score=critic.source_diversity_score if critic else 0.5,
-        contradiction_rate=critic.contradiction_rate if critic else 0.0,
-        overall_quality_score=critic.overall_quality_score if critic else 0.5,
+        coverage_score=critic.coverage_score,
+        source_diversity_score=critic.source_diversity_score,
+        contradiction_rate=critic.contradiction_rate,
+        overall_quality_score=critic.overall_quality_score,
         confidence_distribution=dist,
         re_research_rounds=rounds,
         total_sources_consulted=len(citations),
         total_claims_extracted=len(all_claims),
-        claims_flagged_by_critic=len(critic.flagged_claims) if critic else 0,
+        claims_flagged_by_critic=len(critic.flagged_claims),
         claims_verified_by_fact_checker=verified_count,
         converged=converged,
         convergence_note=convergence_note,
@@ -206,21 +249,103 @@ def _build_contradiction_map(state: ResearchState) -> list[ContradictionEntry]:
     return entries[:10]  # cap at 10 entries for readability
 
 
-def _build_claims_context(state: ResearchState) -> str:
-    """Build a compact summary of all approved claims for the Writer LLM."""
-    lines = []
+def _approved_claims(state: ResearchState) -> list:
+    """The claims the Writer is given: the Critic's set, or everything."""
     if state.critic_output:
-        claims = state.critic_output.approved_claims
-    else:
-        claims = state.collected_claims()
+        return list(state.critic_output.approved_claims)
+    return list(state.collected_claims())
+
+
+def _citations_for_the_report(state: ResearchState, all_citations: list) -> list:
+    """
+    The citations the Writer is shown, which are exactly the ones published.
+
+    Every source an approved claim cites comes first, in the order the claims
+    mention them, and is renumbered from 1. Sources that no claim cites fill the
+    rest up to CITATION_LIST_CAP.
+
+    The cap used to be a flat `citations[:30]` over an arbitrary order -- the
+    order URLs happened to enter `state.all_sources` -- so a source a claim
+    relied on was dropped whenever it fell past position 30, while a source
+    nothing referenced was kept. The cap exists to bound the prompt, not to
+    decide which evidence a reader may check, so it now only ever drops
+    unreferenced extras. If the claims themselves cite more than the cap, the
+    list grows: a report whose citations do not resolve is the defect, and
+    prompt size is the lesser cost.
+    """
+    by_key = {_match_key(c.url): c for c in all_citations}
+    ordered: list = []
+    seen: set[str] = set()
+
+    for claim in _approved_claims(state):
+        for url in claim.source_urls:
+            key = _match_key(url)
+            if key in by_key and key not in seen:
+                seen.add(key)
+                ordered.append(by_key[key])
+
+    for citation in all_citations:
+        if len(ordered) >= CITATION_LIST_CAP:
+            break
+        key = _match_key(citation.url)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(citation)
+
+    return [c.model_copy(update={"index": i}) for i, c in enumerate(ordered, 1)]
+
+
+def _build_claims_context(state: ResearchState, index_by_url: dict[str, int]) -> str:
+    """
+    A compact summary of the approved claims for the Writer LLM.
+
+    Claims are labelled `Claim N:` and their sources are given as citation
+    NUMBERS, both deliberately. This block used to number claims `[1]`, `[2]`
+    while the citation list numbered URLs `[1]`, `[2]` independently, so the
+    model received two meanings for the same token in one prompt -- and was then
+    told to "cite sources using their URLs", which it did, copying URLs out of
+    the `Sources:` lines here. Those lines were raw URLs with no relation to the
+    citation list, so in the recorded run 13 of 17 inline-cited URLs appear
+    nowhere in the report's own citations. Now `[N]` means a citation and nothing
+    else.
+
+    Every URL a claim carries that names a retrieved source is in the list the
+    reader gets, matched by `_match_key` so cosmetic variation does not lose it.
+    A URL that matches nothing retrieved is printed on its own labelled line
+    rather than numbered -- it is not a citation, because nothing fetched it,
+    and dropping it silently made a claim resting on an invented URL look
+    unsourced instead of flagging it.
+    """
+    lines = []
+    claims = _approved_claims(state)
 
     for i, claim in enumerate(claims, 1):
         conf = claim.confidence.value.upper()
-        lines.append(f"[{i}] [{conf}] {claim.text}")
+        lines.append(f"Claim {i} [{conf}]: {claim.text}")
         if claim.data_point:
             lines.append(f"    Data: {claim.data_point}")
-        if claim.source_urls:
-            lines.append(f"    Sources: {', '.join(claim.source_urls[:2])}")
+        refs = []
+        unmatched = []
+        for url in claim.source_urls:
+            number = index_by_url.get(_match_key(url))
+            if number is None:
+                unmatched.append(url)
+            else:
+                refs.append(f"[{number}]")
+        if refs:
+            lines.append(f"    Sources: {', '.join(refs)}")
+        if unmatched:
+            # Shown, not dropped. A URL the Analyst produced that matches no
+            # retrieved source is either a page the search never returned or one
+            # the model invented, and either way the Writer needs to see that the
+            # claim rests on it. Silently removing it left the claim looking
+            # unsourced, which is how a model-invented URL disappears from view
+            # instead of being caught. It is labelled rather than numbered
+            # because it is not a citation: nothing fetched it.
+            lines.append(
+                "    Cited by the model but matching no retrieved source "
+                f"(do not cite): {', '.join(unmatched[:2])}"
+            )
 
     # Also include verified fact-checks
     for fc in state.fact_check_results:
@@ -244,15 +369,17 @@ async def run_writer_agent(state: ResearchState) -> ResearchState:
         )
     )
 
-    citations = _build_citations(state)
-    quality = _build_quality_report(state, citations)
+    all_citations = _build_citations(state)
+    # total_sources_consulted counts everything consulted, not everything listed,
+    # so the quality report keeps the full set.
+    quality = _build_quality_report(state, all_citations)
     contradictions = _build_contradiction_map(state)
-    claims_context = _build_claims_context(state)
 
-    # Build citation reference string for the Writer
-    citation_refs = "\n".join(
-        f"[{c.index}] {c.title} — {c.url}" for c in citations[:30]
-    )
+    published = _citations_for_the_report(state, all_citations)
+    index_by_url = {_match_key(c.url): c.index for c in published}
+    claims_context = _build_claims_context(state, index_by_url)
+
+    citation_refs = "\n".join(f"[{c.index}] {c.title} — {c.url}" for c in published)
 
     mode = state.report_mode
     t0 = time.perf_counter()
@@ -331,8 +458,10 @@ Quality context:
 - Research rounds: {quality.re_research_rounds}
 - Convergence: {quality.convergence_note}
 
-Write a comprehensive, well-structured report based on this research. 
-Cite sources using their URLs. Be factual and precise."""
+Write a comprehensive, well-structured report based on this research.
+Cite sources by their citation number in square brackets, e.g. [4] or [2][7].
+Use only the numbers listed under "Available citations" above — every source a
+claim relies on is there. Do not write URLs inline. Be factual and precise."""
 
     # The effective cap, computed the same way call_llm clamps it, so the
     # truncation check below compares against what the model was actually given
@@ -492,7 +621,7 @@ Cite sources using their URLs. Be factual and precise."""
         }
 
     # Inject shared fields into all report modes
-    report_dict["citations"] = [c.model_dump() for c in citations[:30]]
+    report_dict["citations"] = [c.model_dump() for c in published]
     report_dict["quality"] = quality.model_dump()
     report_dict["contradictions"] = [c.model_dump() for c in contradictions]
     report_dict.setdefault("title", f"Research Report: {state.query[:80]}")
@@ -535,7 +664,7 @@ Cite sources using their URLs. Be factual and precise."""
         AgentActivityEntry(
             agent_name="Writer Agent",
             status=AgentStatus.COMPLETED,
-            message=f"Report written: '{report_dict.get('title', 'Untitled')}' | {len(citations)} citations | {len(contradictions)} contradictions mapped",
+            message=f"Report written: '{report_dict.get('title', 'Untitled')}' | {len(published)} citations | {len(contradictions)} contradictions mapped",
             tokens_used=inp + out,
             cost_usd=cost,
         )
@@ -545,7 +674,7 @@ Cite sources using their URLs. Be factual and precise."""
         "writer_agent_complete",
         job_id=state.job_id,
         mode=mode.value,
-        citations=len(citations),
+        citations=len(published),
         contradictions=len(contradictions),
         tokens=inp + out,
         cost=cost,

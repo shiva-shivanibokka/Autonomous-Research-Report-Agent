@@ -163,6 +163,7 @@ def test_unparseable_writer_output_survives_in_every_report_mode(monkeypatch, mo
         AnalystAgentOutput,
         Claim,
         ConfidenceLevel,
+        CriticAgentOutput,
         ReportMode,
         ResearchState,
     )
@@ -202,6 +203,24 @@ def test_unparseable_writer_output_survives_in_every_report_mode(monkeypatch, mo
             avg_confidence=0.5,
         )
     ]
+    # The graph runs critic_review before the writer on its one incoming edge,
+    # so a state that reaches the writer always carries critic output. This
+    # fixture used to leave it unset -- harmless while the Writer invented
+    # 0.5/0.5/0.0/0.5 in its place, and the reason that invention went unnoticed.
+    # The Writer now refuses rather than publish a fabricated quality score, so
+    # the fixture says what the pipeline guarantees.
+    claim = state.analyst_outputs[0].key_claims[0]
+    state.critic_output = CriticAgentOutput(
+        flagged_claims=[],
+        approved_claims=[claim],
+        overall_quality_score=0.7,
+        coverage_score=0.7,
+        source_diversity_score=0.6,
+        contradiction_rate=0.0,
+        needs_more_research=False,
+        critic_notes="fixture",
+    )
+
     asyncio.run(run_writer_agent(state))
 
     markdown = render_report_markdown(state.final_report or {}, mode=mode)

@@ -612,19 +612,65 @@ def _count(xs):
     return out
 
 
+USAGE = """\
+usage: python -m eval_sop.score {judge|support|analyze} [--canary]
+
+  judge      run the correctness judges over eval_sop/runs/
+  support    run the citation-support (NLI) judges
+  analyze    REWRITES eval_sop/results/, which is git-tracked
+
+  --canary   read canary_runs/ and write results_canary/ instead
+
+`analyze` overwrites summary.json, per_run.json, claims_judged.json and
+claims_for_optional_human_review.csv in place. On a fresh checkout
+eval_sop/cache/ is gitignored and empty, so the CSV's page excerpts come back
+blank. Recover with: git checkout -- eval_sop/results/
+"""
+
+
 def main(argv: list[str] | None = None) -> int:
-    """`judge | support | analyze [--canary]`. With --canary, only the canary
-    output (run_conditions --canary) is scored, into results_canary/: this
-    checks the local judges end to end after the canary, before the main run."""
+    """
+    `judge | support | analyze [--canary]`.
+
+    With --canary, only the canary output (run_conditions --canary) is scored,
+    into results_canary/: this checks the local judges end to end after the
+    canary, before the main run.
+
+    The dispatch is explicit, and unknown arguments are refused. It used to be
+    `if argv[0] == "judge" ... else: analyze()`, so EVERY argv that was not
+    exactly "judge" or "support" fell through to the one branch that rewrites
+    git-tracked evidence -- `--canary` alone, a typo, and `--help` most of all.
+    Asking this program how to use it destroyed the study's own results, and
+    `argv[0]` on no arguments raised IndexError before reaching even that.
+    """
     global RUNS, RES, JUDGED
-    argv = sys.argv[1:] if argv is None else argv
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    if any(a in ("-h", "--help", "help") for a in argv):
+        print(USAGE)
+        return 0
+
     canary = "--canary" in argv
+    positional = [a for a in argv if not a.startswith("-")]
+    unknown = [a for a in argv if a.startswith("-") and a != "--canary"]
+
+    if unknown:
+        print(f"unknown option(s): {' '.join(unknown)}\n\n{USAGE}", file=sys.stderr)
+        return 2
+    if len(positional) != 1 or positional[0] not in ("judge", "support", "analyze"):
+        got = " ".join(positional) if positional else "(nothing)"
+        print(f"expected exactly one of judge|support|analyze, got: {got}\n\n{USAGE}",
+              file=sys.stderr)
+        return 2
+
     RUNS = common.OUT_DIR / ("canary_runs" if canary else "runs")
     RES = common.OUT_DIR / ("results_canary" if canary else "results")
     JUDGED = RES / "judgments.jsonl"
-    if argv[0] == "judge":
+
+    command = positional[0]
+    if command == "judge":
         asyncio.run(judge_all())
-    elif argv[0] == "support":
+    elif command == "support":
         support_nli()
     else:
         analyze()

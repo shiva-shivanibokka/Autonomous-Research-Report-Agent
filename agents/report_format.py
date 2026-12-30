@@ -173,10 +173,18 @@ def render_report_markdown(report: dict, mode: str) -> str:
     # Markdown folds consecutive non-blank lines into a single paragraph — so all
     # 30 citations rendered as one unreadable run-on block. A list marker makes
     # each its own item, which is what the source lines already implied.
+    #
+    # Every citation in the report is rendered. This loop used to cut to
+    # `citations[:30]` while the heading above it counted `len(citations)`, so a
+    # report carrying more than 30 announced the true number and then listed
+    # thirty -- the heading was the only place the missing ones were mentioned.
+    # The published set is chosen once, in writer_agent._citations_for_the_report,
+    # which keeps every source a claim relies on and caps only the extras. A
+    # second cap here could only drop evidence that function deliberately kept.
     citations = _as_records(report.get("citations"))
     if citations:
         lines.append(f"\n## Citations ({len(citations)} sources)\n")
-        for c in citations[:30]:
+        for c in citations:
             title = c.get("title") or c.get("url", "")
             domain = c.get("domain", "")
             accessed = c.get("accessed_date", "")

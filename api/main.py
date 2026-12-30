@@ -54,6 +54,7 @@ from api.metrics import (
 from api.worker import submit_report_job
 from config.logging import setup_logging
 from config.otel import setup_tracing
+from config.spend import allow_server_key_fallback
 
 log = structlog.get_logger(__name__)
 
@@ -83,9 +84,7 @@ MAX_INLINE_JOBS = int(os.environ.get("MAX_INLINE_JOBS", "4"))
 # the environment to record a demo run, and if that same environment is ever
 # exposed, strangers spend the owner's money with no signal that it is
 # happening. Opting in is a deliberate act; forgetting to opt out should not be.
-ALLOW_SERVER_KEY_FALLBACK = os.environ.get(
-    "ALLOW_SERVER_KEY_FALLBACK", ""
-).strip().lower() in ("1", "true", "yes")
+ALLOW_SERVER_KEY_FALLBACK = allow_server_key_fallback()
 
 
 # ---------------------------------------------------------------------------

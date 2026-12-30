@@ -105,7 +105,7 @@ checks; no judge is involved.
 | source_diversity_score | 0.52 | Listed citations: 25 domains / 30 URLs = 0.83 (`unique_ratio`); normalised entropy over the same = 0.92. Inline-cited: 12/17 = 0.71 | Neither reproduces it. n = 1, so not a calibration estimate. **Now fixed** — computed as `entropy_norm`; see the note on which definition, below. |
 | coverage_score, overall_quality_score | 0.75, 0.58 | Not recomputable from what the run stored. Note 0.58 is not even the average of 0.75 and 0.52 (= 0.635) that the prompt promises — the model did not apply its own stated formula | Was all four. **Now three of four are computed**; `coverage_score` remains the Critic's judgement by design, and `overall_quality_score` is the stated average of it and diversity. |
 | Fact-checking | Round 1 flagged 5 claims; the final round flagged 0 | Fact-checker **skipped**; verified = 0 | Confirmed. In a 2-round run, round-1 flags go to re-research, never to the fact-checker (`test_two_round_run_never_fact_checks_round_one_flags`). |
-| Citations | `total_sources_consulted = 81` | The report lists 30 (`citations[:30]` — `writer_agent.py:254` renders the list, `:460` stores it; this table cited `:463`, which is now the title default, until corrected 2026-10-08). **13 of the 17 URLs cited in the text are missing from that list.** | New finding. Not fixed; see §10. Stated in the README as of 2026-10-08. |
+| Citations | `total_sources_consulted = 81` | The report lists 30. **13 of the 17 URLs cited in the text are missing from that list.** The cause was not the cap: the Writer was handed two `[N]` numbering schemes at once and told to cite by URL, so it copied URLs out of the claims rather than the list. | New finding. **Fixed 2026-12-29** (`writer_agent._citations_for_the_report` and `_build_claims_context`); the recorded report above is kept as written. Stated in the README as of 2026-10-08. |
 | Token budget | 80,000 | Used 78,591 | Under budget in this run. The code does not enforce a hard budget: `call_llm` only clamps each call's *output* to `max(256, remaining)` (`llm_client.py:301` at c0ae667, `:302` on this branch). |
 
 ### 2c. Conditions (a) closed-book, (b) search + summarise, (d) pipeline r=2
@@ -668,23 +668,43 @@ Both paths are gated by default, so spending an exported key takes two
 deliberate acts:
 - `record_demo_run.py` refuses without `--i-want-to-spend-real-money`.
 - The API rejects a keyless request with HTTP 400 unless
-  `ALLOW_SERVER_KEY_FALLBACK` is explicitly set (`api/main.py:83`, enforced at
-  `api/main.py:236`); it is off when unset. The residual risk is exporting the
-  key *and* opting in.
+  `ALLOW_SERVER_KEY_FALLBACK` is explicitly set (the flag is read in
+  `config.spend.allow_server_key_fallback` and enforced in
+  `api.main.generate_report`); it is off when unset. The residual risk is
+  exporting the key *and* opting in. Named by function rather than by line: the
+  line numbers in this file have drifted twice, and a wrong `:236` is worse than
+  no number because a reader checks it and finds unrelated code.
 
-**Accepted residual: the Celery task itself is ungated.** The keyless check
-above lives only in the HTTP layer. `api/worker.py`'s task signature is
-`api_key: str | None = None` (`api/worker.py:65`) with no gate of its own, and
-it passes that value straight into the pipeline state (`api/worker.py:97`);
-when it is `None` the pipeline's own client falls back to `ANTHROPIC_API_KEY`
-from the worker process's environment. So anything that can publish to the
-broker — not just the API — can start a spend that `eval_sop/`'s ledger, cap
-and lock never see. This is *accepted, not fixed*: reaching it requires broker
-access, which already implies the ability to run arbitrary tasks, and the paid
-evaluation key is never exported into any environment (above), so the fallback
-has nothing to find on this machine. Anyone deploying the worker with a key in
-its environment should re-gate it at `api/worker.py` rather than rely on
-`api/main.py:236`.
+**Was accepted, now fixed (2026-12-29): the Celery task itself was ungated.**
+The keyless check above lived only in the HTTP layer. `api/worker.py`'s task
+took `api_key`, `token_budget` and `max_rounds` as plain arguments with no gate
+of its own and passed them straight into the pipeline state; with `api_key` at
+`None` the pipeline's client falls back to `ANTHROPIC_API_KEY` from the worker
+process's environment. So anything that could publish to the broker — not just
+the API — could start a spend that `eval_sop/`'s ledger, cap and lock never see.
+
+It was recorded here as accepted rather than fixed on the grounds that broker
+access already implies the ability to run arbitrary tasks, and that the paid
+evaluation key is never exported into any environment on this machine, so the
+fallback has nothing to find. Both remain true; it was fixed anyway, because the
+reasoning only holds for this machine and the note told any future deployer to
+re-gate it themselves.
+
+Two gates now sit at the top of the task, before the job is marked running:
+
+- **Bounds.** The task validates through `ReportRequest` — the same declaration
+  the HTTP caller is held to, not a second copy of the numbers — so an
+  over-budget or over-round job is refused before the pipeline starts.
+- **Keyless.** A job with no caller-supplied key is refused unless
+  `ALLOW_SERVER_KEY_FALLBACK` is set, the same question `api/main.py` asks. The
+  flag's one declaration moved to `config/spend.py`; neither entry point parses
+  the environment variable itself, so they cannot come to disagree about which
+  spellings mean yes.
+
+The per-IP request-rate limit is still HTTP-only and stays that way: a queue
+consumer has no caller IP to count. `tests/unit/test_worker_enforces_the_budget.py`
+covers both gates, including that the deliberate single-operator opt-in still
+works.
 
 Only one evaluation process can run at a time (a lock under `~/.sop_eval/research_report/`).
 
@@ -992,11 +1012,15 @@ code blocker was reproduced by a failing test first.
       per-row provenance and a paper citation but carried no licence notice.
       FRAMES is Apache-2.0; `eval_sop/data/NOTICE.md` now carries the notice,
       the disclaimer and the citation, and `build_datasets.py` points at it.
-    - The ungated Celery task (`api/worker.py:65`) is now documented as an
-      **accepted residual** in section 8, with the reason it is accepted and
-      what a deployer should do instead. Entry 31 above predates entry 34's
-      correction that `api/main.py` *is* gated by default; only the worker is
-      not.
+    - The ungated Celery task is now documented as an **accepted residual**
+      in section 8, with the reason it is accepted and what a deployer should
+      do instead. Entry 31 above predates entry 34's correction that
+      `api/main.py` *is* gated by default; only the worker is not.
+      **Superseded 2026-12-29:** the worker is gated too — it validates through
+      `ReportRequest` and refuses a keyless job. Section 8 records what
+      changed. This entry is left as written, because a change log that is
+      edited to match the present stops being a record of what was believed
+      when.
 
 42. **The Tavily credit cap is now a project hard maximum too — a spend hole an
     independent check found after the round-5 state-dir work.** The USD cap was
@@ -1109,8 +1133,12 @@ left them optional.
   shipped version is `entropy_norm`, pinned to the harness's implementation by
   `test_the_product_and_the_eval_harness_agree_on_diversity` so the two cannot
   drift.
-- Writer: stop truncating the citation list to 30 while the text cites URLs
-  beyond it (`writer_agent.py:257,463`).
+- ~~Writer: stop truncating the citation list to 30 while the text cites URLs
+  beyond it.~~ **Done 2026-12-29.** Not by raising the cap: the two `[N]`
+  numbering schemes the Writer was given were reconciled, every source an
+  approved claim relies on is now listed and renumbered from 1, and the cap
+  yields rather than drop one. A URL that matches no retrieved source is shown
+  to the Writer labelled and uncitable instead of being dropped.
 - Fact-check flags from every round, or document that only final-round flags
   are checked.
 - Enforce the token budget: stop when `remaining <= 0`, and count input tokens.

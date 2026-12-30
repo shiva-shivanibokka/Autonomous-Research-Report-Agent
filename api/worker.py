@@ -16,6 +16,7 @@ import structlog
 from celery import Celery
 
 from config.logging import setup_logging
+from config.spend import allow_server_key_fallback
 
 log = structlog.get_logger(__name__)
 
@@ -75,10 +76,49 @@ def submit_report_job(
 
     # Import here to avoid circular imports at module load time
     from agents.graph import run_pipeline
-    from agents.schemas import ReportMode, ResearchState
+    from agents.schemas import ReportMode, ReportRequest, ResearchState
     from api.database import sync_update_job
 
     try:
+        # The same bounds the HTTP caller is held to, enforced here as well.
+        #
+        # These parameters used to arrive as plain arguments with no check of
+        # their own, so anything that could enqueue a task -- a second service,
+        # a stray script, anyone with the broker -- set its own token_budget and
+        # max_rounds and the spend guard was simply not in the path. Validating
+        # through ReportRequest rather than re-stating the numbers means the two
+        # entry points cannot drift: there is one declaration of what a legal
+        # job is, in agents/schemas.py.
+        #
+        # The per-IP rate limit is genuinely HTTP-only and stays that way; a
+        # queue consumer has no caller IP to count. What is closed here is the
+        # budget, which is the part that costs money.
+        ReportRequest(
+            query=query,
+            report_mode=ReportMode(report_mode),
+            max_rounds=max_rounds,
+            token_budget=token_budget,
+            provider=provider,
+            model=model,
+            api_key=api_key,
+        )
+
+        # The keyless refusal, which also used to live only in the HTTP layer.
+        #
+        # With no caller-supplied key the pipeline's client falls back to the
+        # worker process's own ANTHROPIC_API_KEY, so a task published straight to
+        # the broker spent the operator's money without ever meeting the refusal
+        # at api/main.py. Reaching the broker already implies being able to run
+        # arbitrary tasks, so this is a depth measure rather than a boundary --
+        # but it costs one comparison and it means the two entry points answer
+        # the same question the same way.
+        if not api_key and not allow_server_key_fallback():
+            raise RuntimeError(
+                "This job carries no LLM key and ALLOW_SERVER_KEY_FALLBACK is "
+                "not set, so it would spend against the worker's own key. "
+                "Supply a key with the job, or opt in deliberately."
+            )
+
         # Mark job as running
         sync_update_job(
             job_id, {"status": "running", "celery_task_id": self.request.id}

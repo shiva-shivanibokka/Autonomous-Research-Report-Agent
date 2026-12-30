@@ -58,7 +58,7 @@ that a single search could not.
 | Rounds | **2 of 2** — the Critic judged round one insufficient and sent it back |
 | Sources retrieved | 81 retrieved; the 30 cited span 25 domains |
 | Claims extracted | 60 |
-| Citations in report | 30 listed — but **13 of the 17 URLs cited inline in the text are missing from that list.** The list is truncated with `citations[:30]` (`writer_agent.py:254` for the rendered list, `:460` for the stored one) while the inline citations are not drawn from it. Unfixed; a reader can catch it by clicking |
+| Citations in report | 30 listed. In the **recorded run, 13 of the 17 URLs cited inline are missing from that list** — the Writer was handed two `[N]` numbering schemes at once and told to cite by URL, so it copied URLs out of the claims rather than the list. Fixed since the run was recorded: `[N]` now means a citation and nothing else, and no source a claim relies on is dropped to meet the cap. The recorded report is kept as it was written, as evidence |
 | Tokens / cost | 78,591 · **$0.49** (Sonnet 4.5) |
 | Overall quality | 58% · coverage 75% · source diversity 52% — **these four are the Critic LLM's self-report.** This recording predates the fix described below; three of the four are now computed in code. See the note |
 | Confidence spread | 6 high · 13 medium · **41 low** |
@@ -196,16 +196,19 @@ failures otherwise:
 - **Sampling parameters** are not forwarded at all — several current models reject
   a non-default `temperature` with a hard 400. Determinism comes from the prompts.
 
-**Known gap, accepted rather than fixed: the spend guard is HTTP-only.** The
-request-rate and budget checks live in the HTTP layer. The Celery task
-signature is `api_key: str | None = None` (`api/worker.py:65`) with **no gate of
-its own**, and it passes that value straight into the pipeline state
-(`api/worker.py:97`). So anything that can enqueue a job directly — bypassing
-the API — can spend against a supplied key without passing a budget check. That
-is acceptable for a single-operator deployment where only the API can reach the
-queue, and it is not acceptable for a shared or multi-tenant one. It is
-recorded in [`RESULTS.md`](RESULTS.md) as accepted-not-fixed rather than
-quietly left out.
+**The budget guard covers both entry points; the rate limit covers one.** It
+used to cover only the HTTP layer: the Celery task took `token_budget`,
+`max_rounds` and `api_key` as plain arguments with no gate of its own and passed
+them straight into the pipeline state, so anything that could enqueue a job
+directly spent against a supplied key without passing a budget check. The worker
+now validates through `ReportRequest` — the same declaration the HTTP caller is
+held to, rather than a second copy of the numbers, so the two cannot drift apart
+— and refuses an out-of-bounds job before the pipeline starts
+(`tests/unit/test_worker_enforces_the_budget.py`).
+
+The per-IP request-rate limit is still HTTP-only, and honestly so: a queue
+consumer has no caller IP to count. What is closed is the part that spends
+money.
 
 ---
 
@@ -223,7 +226,7 @@ frontend/          Next.js 14 + TS + Tailwind UI
   public/demo/     the committed recording the hosted page replays
 scripts/           record_demo_run.py — captures a real run as the demo
 monitoring/        Prometheus, Grafana, Alertmanager, alert rules
-tests/             122 tests (104 unit + 18 integration); no network, no database, no API keys
+tests/             150 tests (132 unit + 18 integration); no network, no database, no API keys
 Dockerfile         multi-stage: base -> api / worker
 docker-compose.yml full local stack (API, worker, Redis, Postgres, observability)
 ```
@@ -293,13 +296,13 @@ nothing below will run:
 pip install -r requirements.txt -r requirements-dev.txt
 pytest tests/unit          # pure logic: cost math, provider routing, JSON extraction, schemas
 pytest tests/integration   # the API via TestClient — in-process store, no database, no keys
-pytest tests               # both (122 tests)
-pytest eval_sop/tests      # the evaluation harness — a SEPARATE 126 tests
+pytest tests               # both (150 tests)
+pytest eval_sop/tests      # the evaluation harness — a SEPARATE 138 tests
 ```
 
-So the project has **248 tests in two independent suites**: 122 in `tests/` and
-126 in `eval_sop/tests`. Note that bare `pytest` from the repository root
-collects **both** suites, all 248 — there is no `testpaths` setting to stop it.
+So the project has **288 tests in two independent suites**: 150 in `tests/` and
+138 in `eval_sop/tests`. Note that bare `pytest` from the repository root
+collects **both** suites, all 288 — there is no `testpaths` setting to stop it.
 An earlier version of this line said bare `pytest` gave 87, which was never the
 count of anything here; the sentence then "corrected" itself by claiming 87 was
 what `pytest tests` gives, which was wrong too. Both numbers are now collected
